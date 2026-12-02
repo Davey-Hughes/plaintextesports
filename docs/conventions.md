@@ -101,7 +101,8 @@ Two workflows guard the message path, both running `scripts/forge-commit-message
 - `merge-message.yml` runs after every push to `main`, rebuilds each new commit's message
   from its PR with the wrapper, and fails on a difference or on a commit without `(#N)`. It
   cannot block a merge: a red mark on `main` is the signal that a merge went around the
-  wrapper. It skips forced pushes, which are rewrites rather than new merges.
+  wrapper. It skips forced pushes, which are rewrites rather than new merges, and fails as a
+  check that could not run in a shallow clone, where an ordinary push can look forced.
 
 ## Code comments
 
