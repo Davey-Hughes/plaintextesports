@@ -76,5 +76,16 @@ else
   run cargo leptos build --release
 fi
 
+# --- the `scripts` job ---
+# The tests of scripts/forge-commit-message.mjs, the script the pr-title and merge-message workflows
+# run. Node and git alone: the tests stand a forge up on localhost and reach no network. A machine
+# without node skips them with a note rather than failing, since CI's `scripts` job runs them anyway.
+if command -v node >/dev/null 2>&1; then
+  run node --test scripts/forge-commit-message.test.mjs
+else
+  echo; echo "==> SKIPPED: node --test scripts/forge-commit-message.test.mjs (node not on PATH)"
+  echo "    CI's scripts job still runs it."
+fi
+
 echo
 echo "all green"

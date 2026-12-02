@@ -7,7 +7,8 @@ name: advisories
 # Its own workflow rather than a job in ci.yml, deliberately: the image build there
 # must never wait on it. An advisory published on a Saturday would otherwise stop
 # Sunday's rebuild, the one build whose whole point is to ship fixes. It is not a
-# required status check either; branch protection names ci.yml's three jobs.
+# required status check either; branch protection names ci.yml's gating jobs and
+# pr-title's check.
 #
 # Two ways to accept a finding. This is the one place both are described; deny.toml
 # and docs/conventions.md point here.

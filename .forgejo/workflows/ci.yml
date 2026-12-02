@@ -220,6 +220,27 @@ jobs:
       - name: Bundle size vs budget
         run: scripts/perf/wasm_size.sh
 
+  # The tests of scripts/forge-commit-message.mjs, the script pr-title.yml and merge-message.yml run.
+  # Neither of those runs a test, so without this job the script's tests would run nowhere. A job of
+  # its own, not a step in `rust`: the runner's default image carries node 22, and one test needs a
+  # node with --use-env-proxy, which 22 may lack; it would skip itself there without failing. Here a
+  # failure also shows in seconds rather than after a Rust build. Node and git alone: the tests stand
+  # a forge up on localhost and reach no network. It does not gate the image build, which ships none
+  # of this. scripts/check-all.sh runs the same step: change it with this job.
+  scripts:
+    runs-on: docker
+    timeout-minutes: 10
+    # The tag is exact so that two runs of one commit test on one node. It moves together with
+    # pr-title.yml's and merge-message.yml's.
+    container:
+      image: node:26.14.0-trixie
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # So the log says which node this was.
+      - run: node --version
+      - name: Test the commit-message script
+        run: node --test scripts/forge-commit-message.test.mjs
+
   # Build + publish the container image to the Forgejo registry — but ONLY after the rust +
   # hydrate checks pass (a red build never ships an image), and never on a pull request.
   # Tags: latest (default branch), branch name, short SHA, and full semver on a v* tag. The
