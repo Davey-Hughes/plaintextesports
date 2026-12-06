@@ -3604,7 +3604,6 @@ fn pct_encode(s: &str) -> String {
 /// we don't fetch from ESPN (so they fall through to the event-page fallback).
 fn espn_slug(sport: Sport) -> Option<&'static str> {
     match sport {
-        Sport::Nhl => Some("nhl"),
         Sport::Nba => Some("nba"),
         Sport::Nfl => Some("nfl"),
         _ => None,
@@ -3648,9 +3647,9 @@ fn source_label(url: &str) -> Option<&'static str> {
 }
 
 /// The best external "view this game" link for a match: a precise per-game page
-/// (ESPN gamecast, MLB Gameday) built from the match id when we have one, else the
-/// event/series page from [`resolved_event_url`]. `None` when no labelled link
-/// fits. `id == 0` (demo/fixtures) never builds a per-game URL.
+/// (ESPN gamecast, MLB Gameday, NHL Gamecenter) built from the match id when we
+/// have one, else the event/series page from [`resolved_event_url`]. `None` when
+/// no labelled link fits. `id == 0` (demo/fixtures) never builds a per-game URL.
 pub(crate) fn match_source_link(
     sport: Sport,
     id: i64,
@@ -3669,6 +3668,12 @@ pub(crate) fn match_source_link(
             return Some(SourceLink {
                 url: format!("https://www.mlb.com/gameday/{id}"),
                 label: "MLB".to_string(),
+            });
+        }
+        if sport == Sport::Nhl {
+            return Some(SourceLink {
+                url: format!("https://www.nhl.com/gamecenter/{id}"),
+                label: "NHL".to_string(),
             });
         }
     }
@@ -7256,18 +7261,21 @@ mod tests {
 
     #[test]
     fn source_link_espn_sports_build_gamecast_urls() {
-        for (sport, slug) in [
-            (Sport::Nhl, "nhl"),
-            (Sport::Nba, "nba"),
-            (Sport::Nfl, "nfl"),
-        ] {
-            let s = match_source_link(sport, 401_688_573, "NHL", 0, None).unwrap();
+        for (sport, slug, league) in [(Sport::Nba, "nba", "NBA"), (Sport::Nfl, "nfl", "NFL")] {
+            let s = match_source_link(sport, 401_688_573, league, 0, None).unwrap();
             assert_eq!(
                 s.url,
                 format!("https://www.espn.com/{slug}/game/_/gameId/401688573")
             );
             assert_eq!(s.label, "ESPN");
         }
+    }
+
+    #[test]
+    fn source_link_nhl_builds_gamecenter_url() {
+        let s = match_source_link(Sport::Nhl, 2_026_020_460, "NHL", 0, None).unwrap();
+        assert_eq!(s.url, "https://www.nhl.com/gamecenter/2026020460");
+        assert_eq!(s.label, "NHL");
     }
 
     #[test]
@@ -7282,7 +7290,7 @@ mod tests {
         // id 0 (demo/fixtures) must NOT build a bogus per-game URL; NHL falls back to
         // the league page, labelled by host.
         let s = match_source_link(Sport::Nhl, 0, "NHL", 0, None).unwrap();
-        assert!(s.url.contains("nhl.com"), "got {}", s.url);
+        assert_eq!(s.url, "https://www.nhl.com/scores");
         assert_eq!(s.label, "NHL");
     }
 
