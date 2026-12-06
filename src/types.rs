@@ -29,8 +29,9 @@ pub enum Sport {
     /// Major League Baseball — a traditional sport, fetched from the MLB Stats
     /// API rather than PandaScore. Lives behind the esports/traditional toggle.
     Mlb,
-    /// National Hockey League — a traditional sport, fetched from the keyless
-    /// NHL Web API (`api-web.nhle.com`). Like MLB: two teams per sport.
+    /// Hockey — a traditional sport with two leagues: the National Hockey League,
+    /// fetched from the keyless NHL Web API (`api-web.nhle.com`), and the PWHL,
+    /// fetched from ESPN. Two teams per game.
     Nhl,
     /// National Basketball Association — a traditional sport, fetched from the
     /// keyless ESPN API. Two teams per sport.
@@ -141,12 +142,12 @@ impl Sport {
     }
 
     /// Whether this sport's leagues are a genuine sub-categorisation worth a
-    /// filter chip even when only one is present — soccer's competitions (Premier
-    /// League / World Cup) and motorsport's series (F1, …). For the other sports
-    /// the sole league just repeats the tab, so no chip.
+    /// filter chip even when only one is present — hockey's NHL / PWHL, soccer's
+    /// competitions (Premier League / World Cup) and motorsport's series (F1, …).
+    /// For the other sports the sole league just repeats the tab, so no chip.
     #[must_use]
     pub const fn has_sub_leagues(self) -> bool {
-        matches!(self, Self::Soccer | Self::Motorsport)
+        matches!(self, Self::Nhl | Self::Soccer | Self::Motorsport)
     }
 
     /// The traditional sports, in display order — drives the in-mode sport tabs.
@@ -1417,6 +1418,11 @@ pub fn stat_share(away: &str, home: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hockey_has_sub_leagues() {
+        assert!(Sport::Nhl.has_sub_leagues());
+    }
 
     #[test]
     fn event_name_eq_agrees_with_full_event_name() {

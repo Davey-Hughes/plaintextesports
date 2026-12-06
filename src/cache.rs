@@ -78,12 +78,14 @@ static EVENTS: Lazy<RwLock<HashMap<i64, CachedEvent>>> = Lazy::new(|| RwLock::ne
 //
 // Each team sport keeps its current standings tables in a process-wide cache the
 // poller refreshes (empty until the first successful fetch). MLB/NHL are division
-// lists, NBA/NFL conference lists; soccer spans multiple competitions under one
+// lists, NBA/NFL/PWHL conference lists; soccer spans multiple competitions under one
 // `Sport`, so its tables are keyed by competition name. They share the accessors
 // below: `standings_for_event_name` (the whole-league `/event` page) and
 // `team_standings_for_match` (the table[s] a match's two sides belong to).
 static MLB_STANDINGS: Lazy<RwLock<Vec<EventInfo>>> = Lazy::new(|| RwLock::new(Vec::new()));
 static NHL_STANDINGS: Lazy<RwLock<Vec<EventInfo>>> = Lazy::new(|| RwLock::new(Vec::new()));
+// The PWHL shares `Sport::Nhl` with the NHL but is its own table set.
+static PWHL_STANDINGS: Lazy<RwLock<Vec<EventInfo>>> = Lazy::new(|| RwLock::new(Vec::new()));
 static NBA_STANDINGS: Lazy<RwLock<Vec<EventInfo>>> = Lazy::new(|| RwLock::new(Vec::new()));
 static NFL_STANDINGS: Lazy<RwLock<Vec<EventInfo>>> = Lazy::new(|| RwLock::new(Vec::new()));
 static SOCCER_STANDINGS: Lazy<RwLock<HashMap<String, Vec<EventInfo>>>> =
@@ -305,7 +307,7 @@ fn soccer_tables(league: &str) -> Vec<EventInfo> {
         .unwrap_or_default()
 }
 
-/// Traditional-sport postseason brackets (soccer World Cup, NFL/NBA/NHL/MLB
+/// Traditional-sport postseason brackets (soccer World Cup, NFL/NBA/NHL/PWHL/MLB
 /// playoffs), each a bracket-only [`EventInfo`] stage keyed by event/league name.
 /// Built from each sport's source in the background loop and appended to the event
 /// page after any group/division tables. Empty until first built.
@@ -314,13 +316,14 @@ static PLAYOFF_BRACKETS: Lazy<RwLock<HashMap<String, EventInfo>>> =
 
 // Synthetic tournament-id bases for the playoff brackets — reveal state keys off
 // `tournament_id`, so it must be stable across page loads and disjoint from the
-// ESPN standings ids (400–700) and PandaScore's real ids. One base per sport
+// ESPN standings ids (400–800) and PandaScore's real ids. One base per league
 // (1M apart); the season year (added in) keeps editions distinct.
 const BRACKET_ID_SOCCER: i64 = 92_000_000;
 const BRACKET_ID_NFL: i64 = 93_000_000;
 const BRACKET_ID_NBA: i64 = 94_000_000;
 const BRACKET_ID_NHL: i64 = 95_000_000;
 const BRACKET_ID_MLB: i64 = 96_000_000;
+const BRACKET_ID_PWHL: i64 = 97_000_000;
 
 /// The cached bracket stage for an event name, if one has been built.
 fn playoff_bracket_stage(event: &str) -> Option<EventInfo> {
@@ -369,7 +372,7 @@ fn update_bracket<E: std::fmt::Display>(
 /// when a game/series finishes).
 #[allow(clippy::let_underscore_future)]
 async fn refresh_brackets(client: &reqwest::Client, now: Timestamp) {
-    use crate::espn::{NBA, NFL, WORLD_CUP, season_year};
+    use crate::espn::{NBA, NFL, PWHL, WORLD_CUP, season_year};
     let wc_year = i32::from(utc_date(now).year());
     // NFL labels its season by the start year but plays the postseason the next
     // January/February; NBA/NHL postseasons (Apr–June) fall in their end year;
@@ -377,12 +380,13 @@ async fn refresh_brackets(client: &reqwest::Client, now: Timestamp) {
     let nfl_year = season_year(Sport::Nfl, now);
     let hoops_year = season_year(Sport::Nba, now);
     let mlb_year = season_year(Sport::Mlb, now);
-    let (soccer, nfl, nba, nhl, mlb) = tokio::join!(
+    let (soccer, nfl, nba, nhl, mlb, pwhl) = tokio::join!(
         crate::espn::fetch_soccer_bracket(client, &WORLD_CUP, wc_year),
         crate::espn::fetch_nfl_bracket(client, &NFL, nfl_year),
         crate::espn::fetch_nba_bracket(client, &NBA, hoops_year),
         crate::nhl::fetch_bracket(client, hoops_year),
         crate::mlb::fetch_bracket(client, mlb_year),
+        crate::espn::fetch_pwhl_bracket(client, &PWHL, hoops_year),
     );
     update_bracket(
         "World Cup",
@@ -419,6 +423,13 @@ async fn refresh_brackets(client: &reqwest::Client, now: Timestamp) {
         Sport::Mlb,
         mlb,
     );
+    update_bracket(
+        "PWHL",
+        BRACKET_ID_PWHL + i64::from(hoops_year),
+        "Walter Cup Playoffs",
+        Sport::Nhl,
+        pwhl,
+    );
 }
 
 /// The subset of `tables` that contain either team — the one or two
@@ -446,6 +457,7 @@ pub fn standings_for_event_name(name: &str) -> Option<Vec<EventInfo>> {
     let (mut tables, bracket_key) = match name {
         "MLB" => (read_tables(&MLB_STANDINGS), "MLB"),
         "NHL" => (read_tables(&NHL_STANDINGS), "NHL"),
+        "PWHL" => (read_tables(&PWHL_STANDINGS), "PWHL"),
         "NBA" => (read_tables(&NBA_STANDINGS), "NBA"),
         "NFL" => (read_tables(&NFL_STANDINGS), "NFL"),
         "Premier League" => (soccer_tables("Premier League"), ""),
@@ -477,6 +489,9 @@ pub fn team_standings_for_match(
 ) -> Vec<EventInfo> {
     match sport {
         Sport::Mlb => tables_with_team(&read_tables(&MLB_STANDINGS), a_label, b_label),
+        Sport::Nhl if league == crate::espn::PWHL.name => {
+            tables_with_team(&read_tables(&PWHL_STANDINGS), a_name, b_name)
+        }
         Sport::Nhl => tables_with_team(&read_tables(&NHL_STANDINGS), a_name, b_name),
         Sport::Nba => tables_with_team(&read_tables(&NBA_STANDINGS), a_name, b_name),
         Sport::Nfl => tables_with_team(&read_tables(&NFL_STANDINGS), a_name, b_name),
@@ -1284,12 +1299,31 @@ fn cache_box_score(key: String, val: CachedBoxScore) {
     insert_capped(&mut map, key, val, BOX_SCORE_CACHE_CAP);
 }
 
+/// Whether [`box_score`] has an upstream to fetch from. The PWHL shares
+/// `Sport::Nhl` but its ids are ESPN event ids, which the NHL API doesn't know,
+/// and ESPN publishes no PWHL box scores.
+#[must_use]
+pub fn has_box_score(sport: crate::types::Sport, league: &str) -> bool {
+    match sport {
+        Sport::Mlb | Sport::Nba | Sport::Nfl => true,
+        Sport::Nhl => league != crate::espn::PWHL.name,
+        _ => false,
+    }
+}
+
 /// A finished traditional team-sports game's box score. Fetched once from the
 /// sport's upstream API, normalized to `BoxScore`, and persisted to
-/// `result_cache` (namespace `"box_score"`, key `"{slug}:{id}"`). MLB is
-/// supported; other sports fall through to an empty `BoxScore` until their
-/// normalizers land.
-pub async fn box_score(sport: crate::types::Sport, id: i64) -> crate::types::BoxScore {
+/// `result_cache` (namespace `"box_score"`, key `"{slug}:{id}"`). NHL, NBA, NFL
+/// and MLB are supported; anything [`has_box_score`] refuses (the PWHL, soccer)
+/// gets an empty `BoxScore` without a fetch.
+pub async fn box_score(
+    sport: crate::types::Sport,
+    league: &str,
+    id: i64,
+) -> crate::types::BoxScore {
+    if !has_box_score(sport, league) {
+        return crate::types::BoxScore::default();
+    }
     let key = format!("{}:{}", sport.slug(), id);
     // 1. In-memory hot tier (also negative-caches errors/unavailable).
     {
@@ -1668,6 +1702,7 @@ fn load_persisted_standings(tft_retain_days: i64, now: Timestamp) {
     };
     fill_vec("mlb_standings", &MLB_STANDINGS);
     fill_vec("nhl_standings", &NHL_STANDINGS);
+    fill_vec("pwhl_standings", &PWHL_STANDINGS);
     fill_vec("nba_standings", &NBA_STANDINGS);
     fill_vec("nfl_standings", &NFL_STANDINGS);
     {
@@ -1913,7 +1948,7 @@ fn spawn_competetft_poller(cfg: &'static Config, client: reqwest::Client) {
 /// How long the live fast lane waits before looking again when nothing is live.
 const LIVE_IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The live fast lane: while an NFL/NBA/NHL/MLB game is live or about to start,
+/// The live fast lane: while an NFL/NBA/NHL/PWHL/MLB game is live or about to start,
 /// poll just that day's scoreboards every `live_poll` and patch the snapshot, so
 /// a live score is ~10–20 s old rather than a main cycle's 60 s+.
 ///
@@ -1986,10 +2021,7 @@ async fn fetch_live_request(
 ) -> Result<Vec<crate::feed::LiveUpdate>, reqwest::Error> {
     use crate::live::LiveRequest;
     match r {
-        LiveRequest::Espn(Sport::Nba, day) => {
-            crate::espn::fetch_live(client, &crate::espn::NBA, *day).await
-        }
-        LiveRequest::Espn(_, day) => crate::espn::fetch_live(client, &crate::espn::NFL, *day).await,
+        LiveRequest::Espn(lg, day) => crate::espn::fetch_live(client, lg, *day).await,
         LiveRequest::Nhl(day) => crate::nhl::fetch_live(client, *day).await,
         LiveRequest::Mlb(ids) => crate::mlb::fetch_live(client, ids).await,
     }
@@ -2150,7 +2182,7 @@ pub fn spawn_poller() {
         }
         spawn_live_poller(cfg, client.clone());
         loop {
-            use crate::espn::{EPL, NBA, NFL, WORLD_CUP, european_season, season_year};
+            use crate::espn::{EPL, NBA, NFL, PWHL, WORLD_CUP, european_season, season_year};
             let now = Timestamp::now();
             let active = {
                 let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
@@ -2204,6 +2236,8 @@ pub fn spawn_poller() {
                 mlb_standings_raw,
                 nhl_raw,
                 nhl_standings_raw,
+                pwhl_raw,
+                pwhl_standings_raw,
                 nba_raw,
                 nba_standings_raw,
                 nfl_raw,
@@ -2220,6 +2254,8 @@ pub fn spawn_poller() {
                 crate::mlb::fetch_standings(&client, year),
                 crate::nhl::fetch_schedule(&client, nhl_window.0, nhl_window.1),
                 crate::nhl::fetch_standings(&client),
+                crate::espn::fetch_schedule(&client, &PWHL, nhl_window.0, nhl_window.1),
+                crate::espn::fetch_standings(&client, &PWHL, Some(season_year(Sport::Nhl, now))),
                 crate::espn::fetch_schedule(&client, &NBA, espn_window.0, espn_window.1),
                 crate::espn::fetch_standings(&client, &NBA, Some(season_year(Sport::Nba, now))),
                 crate::espn::fetch_schedule(&client, &NFL, espn_window.0, espn_window.1),
@@ -2230,16 +2266,6 @@ pub fn spawn_poller() {
                 crate::espn::fetch_standings(&client, &WORLD_CUP, None),
                 crate::f1::fetch_schedule(&client, year),
             );
-            // Both soccer competitions are one Sport, so their schedules merge into
-            // a single Soccer feed (best effort if only one side fetched).
-            let soccer_res: FetchResult = match (epl_raw, wc_raw) {
-                (Ok(mut a), Ok(b)) => {
-                    a.extend(b);
-                    Ok(a)
-                }
-                (Ok(a), Err(_)) | (Err(_), Ok(a)) => Ok(a),
-                (Err(e), Err(_)) => Err(e.into()),
-            };
             // Orange Cat Blacktop (WRC + WEC + MotoGP) — polled per series on a
             // proximity-driven cadence: fast only while a session of THAT series is
             // live or imminent, medium within ~2 weeks of an event, slow otherwise.
@@ -2396,10 +2422,14 @@ pub fn spawn_poller() {
                 (Sport::Cs2, cs_res),
                 (Sport::Lol, lol_res),
                 (Sport::Mlb, mlb_raw.map_err(Into::into)),
+                // Leagues sharing a Sport get one entry each, so a failed fetch
+                // flags the data stale and keeps that league's previous rows.
                 (Sport::Nhl, nhl_raw.map_err(Into::into)),
+                (Sport::Nhl, pwhl_raw.map_err(Into::into)),
                 (Sport::Nba, nba_raw.map_err(Into::into)),
                 (Sport::Nfl, nfl_raw.map_err(Into::into)),
-                (Sport::Soccer, soccer_res),
+                (Sport::Soccer, epl_raw.map_err(Into::into)),
+                (Sport::Soccer, wc_raw.map_err(Into::into)),
                 (Sport::Motorsport, motorsport_res),
             ];
 
@@ -2437,6 +2467,12 @@ pub fn spawn_poller() {
             // or an empty off-season response, rather than blanking the page.
             update_standings(&MLB_STANDINGS, mlb_standings_raw, "MLB", "mlb_standings");
             update_standings(&NHL_STANDINGS, nhl_standings_raw, "NHL", "nhl_standings");
+            update_standings(
+                &PWHL_STANDINGS,
+                pwhl_standings_raw,
+                "PWHL",
+                "pwhl_standings",
+            );
             update_standings(&NBA_STANDINGS, nba_standings_raw, "NBA", "nba_standings");
             update_standings(&NFL_STANDINGS, nfl_standings_raw, "NFL", "nfl_standings");
             // Soccer is keyed by competition: the PL's single table, the World
@@ -2444,7 +2480,7 @@ pub fn spawn_poller() {
             update_soccer_standings("Premier League", epl_standings_raw);
             update_soccer_standings("World Cup", wc_standings_raw);
 
-            // Postseason brackets (soccer World Cup + NFL/NBA/NHL/MLB playoffs) —
+            // Postseason brackets (soccer World Cup + NFL/NBA/NHL/PWHL/MLB playoffs) —
             // same cadence as standings; each builder is a no-op off-season.
             refresh_brackets(&client, now).await;
 
@@ -3056,8 +3092,17 @@ fn merge_matches(
     errored: &[Sport],
     cutoff_ms: i64,
 ) -> Vec<NormalizedMatch> {
+    // A sport can be errored more than once (one entry per league), and a
+    // sibling league of the same sport may have fetched: keep a previous row only
+    // if fresh doesn't already hold it, and never twice.
+    let mut seen: std::collections::HashSet<(Sport, i64)> =
+        fresh.iter().map(|m| (m.sport, m.id)).collect();
     for &sport in errored {
-        fresh.extend(prev.iter().filter(|m| m.sport == sport).cloned());
+        for m in prev.iter().filter(|m| m.sport == sport) {
+            if seen.insert((m.sport, m.id)) {
+                fresh.push(m.clone());
+            }
+        }
     }
     // Mirror the DB prune so memory-only mode doesn't accumulate stale matches.
     fresh.retain(|m| m.begin_at.as_millisecond() >= cutoff_ms);
@@ -3559,6 +3604,7 @@ fn event_link(sport: Sport, league: &str, official: Option<&str>) -> String {
 fn traditional_event_url(sport: Sport, league: &str) -> String {
     match sport {
         Sport::Mlb => "https://www.mlb.com/scores",
+        Sport::Nhl if league == crate::espn::PWHL.name => "https://www.thepwhl.com/en/schedule",
         Sport::Nhl => "https://www.nhl.com/scores",
         Sport::Nba => "https://www.nba.com/games",
         Sport::Nfl => "https://www.nfl.com/scores",
@@ -3602,6 +3648,7 @@ fn pct_encode(s: &str) -> String {
 
 /// ESPN gamecast URL slug for the leagues we pull from ESPN. `None` for sports
 /// we don't fetch from ESPN (so they fall through to the event-page fallback).
+/// The PWHL comes from ESPN but has no game pages there, so it falls through too.
 fn espn_slug(sport: Sport) -> Option<&'static str> {
     match sport {
         Sport::Nba => Some("nba"),
@@ -3629,6 +3676,8 @@ fn source_label(url: &str) -> Option<&'static str> {
         "MotoGP"
     } else if url.contains("mlb.com") {
         "MLB"
+    } else if url.contains("thepwhl.com") {
+        "PWHL"
     } else if url.contains("nhl.com") {
         "NHL"
     } else if url.contains("nba.com") {
@@ -3670,7 +3719,9 @@ pub(crate) fn match_source_link(
                 label: "MLB".to_string(),
             });
         }
-        if sport == Sport::Nhl {
+        // PWHL rows are `Sport::Nhl` too, but their ids are ESPN's and the league
+        // has no per-game page we can build, so they fall through to its schedule.
+        if sport == Sport::Nhl && league != crate::espn::PWHL.name {
             return Some(SourceLink {
                 url: format!("https://www.nhl.com/gamecenter/{id}"),
                 label: "NHL".to_string(),
@@ -7260,6 +7311,22 @@ mod tests {
     }
 
     #[test]
+    fn has_box_score_skips_the_pwhl() {
+        assert!(has_box_score(Sport::Nhl, "NHL"));
+        assert!(!has_box_score(Sport::Nhl, crate::espn::PWHL.name));
+        assert!(has_box_score(Sport::Mlb, "MLB"));
+        assert!(!has_box_score(Sport::Soccer, "Premier League"));
+    }
+
+    #[test]
+    fn source_link_pwhl_uses_the_league_schedule() {
+        let s =
+            match_source_link(Sport::Nhl, 401_935_191, crate::espn::PWHL.name, 0, None).unwrap();
+        assert_eq!(s.url, "https://www.thepwhl.com/en/schedule");
+        assert_eq!(s.label, "PWHL");
+    }
+
+    #[test]
     fn source_link_espn_sports_build_gamecast_urls() {
         for (sport, slug, league) in [(Sport::Nba, "nba", "NBA"), (Sport::Nfl, "nfl", "NFL")] {
             let s = match_source_link(sport, 401_688_573, league, 0, None).unwrap();
@@ -8608,6 +8675,34 @@ mod tests {
     }
 
     #[test]
+    fn merge_matches_keeps_a_failed_leagues_rows_when_its_sibling_fetched() {
+        let now = Timestamp::now();
+        let mk = |id, h, status| {
+            let mut m = at(now + SignedDuration::from_hours(h), status);
+            m.id = id;
+            m.sport = Sport::Nhl;
+            m
+        };
+        // Two leagues share Sport::Nhl; the NHL feed failed, the PWHL one fetched.
+        let prev = vec![
+            mk(1, 1, MatchStatus::Upcoming),
+            mk(2, 2, MatchStatus::Upcoming),
+        ];
+        let fresh = vec![
+            mk(2, 2, MatchStatus::Finished),
+            mk(3, 3, MatchStatus::Upcoming),
+        ];
+        let old_cutoff = (now - SignedDuration::from_hours(365 * 24)).as_millisecond();
+        let merged = merge_matches(&prev, fresh, &[Sport::Nhl, Sport::Nhl], old_cutoff);
+        assert_eq!(
+            merged.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        let two = merged.iter().find(|m| m.id == 2).unwrap();
+        assert_eq!(two.status, MatchStatus::Finished);
+    }
+
+    #[test]
     fn refresh_interval_curve() {
         assert_eq!(refresh_interval(1), Some(SignedDuration::from_hours(6)));
         assert_eq!(refresh_interval(2), Some(SignedDuration::from_hours(12)));
@@ -8904,12 +8999,54 @@ mod tests {
     fn standings_for_event_name_recognizes_traditional_events_only() {
         // Known traditional events resolve (the caches are empty in tests, so the
         // tables are empty — but it's `Some`, i.e. "this is a traditional event").
-        for name in ["MLB", "NHL", "NBA", "NFL", "Premier League", "World Cup"] {
+        for name in [
+            "MLB",
+            "NHL",
+            "PWHL",
+            "NBA",
+            "NFL",
+            "Premier League",
+            "World Cup",
+        ] {
             assert!(standings_for_event_name(name).is_some(), "{name}");
         }
         // An esports/unknown event falls through to its tournament standings.
         assert!(standings_for_event_name("LCK").is_none());
         assert!(standings_for_event_name("IEM Cologne").is_none());
+    }
+
+    #[test]
+    fn team_standings_for_match_picks_the_hockey_league() {
+        *PWHL_STANDINGS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = vec![EventInfo {
+            event: "PWHL".into(),
+            sport: Sport::Nhl,
+            standings: vec![StandingRow {
+                team: "Montréal Victoire".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        let hit = team_standings_for_match(
+            Sport::Nhl,
+            "PWHL",
+            "Victoire",
+            "Montréal Victoire",
+            "Frost",
+            "Minnesota Frost",
+        );
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].event, "PWHL");
+        let nhl = team_standings_for_match(
+            Sport::Nhl,
+            "NHL",
+            "Victoire",
+            "Montréal Victoire",
+            "Frost",
+            "Minnesota Frost",
+        );
+        assert_eq!(nhl.len(), 0);
     }
 
     #[test]

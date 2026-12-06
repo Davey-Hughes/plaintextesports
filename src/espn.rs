@@ -1,7 +1,7 @@
-//! NFL + NBA schedule and standings from ESPN's keyless public API
-//! (`site.api.espn.com`). Both leagues share one shape — a date-range scoreboard
-//! for the schedule and conference-grouped standings — so this one module serves
-//! both, parameterized by [`EspnLeague`]. Normalized into the same
+//! NFL, NBA, soccer and PWHL schedule and standings from ESPN's keyless public
+//! API (`site.api.espn.com`). The leagues share one shape — a scoreboard for the
+//! schedule and grouped standings — so this one module serves all of them,
+//! parameterized by [`EspnLeague`]. Normalized into the same
 //! [`NormalizedMatch`] model as MLB/NHL (two teams, away at home).
 //!
 //! ESPN doesn't expose a venue IANA timezone, so these games carry no venue-time
@@ -22,7 +22,9 @@ use std::time::Duration;
 const SITE: &str = "https://site.api.espn.com/apis/site/v2/sports";
 const CORE: &str = "https://site.api.espn.com/apis/v2/sports";
 
-/// One ESPN-backed league (NFL or NBA) and the bits that differ between them.
+/// One ESPN-backed league (NFL, NBA, a soccer competition or the PWHL) and the
+/// bits that differ between them.
+#[derive(Debug, PartialEq, Eq)]
 pub struct EspnLeague {
     pub sport: Sport,
     pub name: &'static str,
@@ -75,6 +77,31 @@ pub const EPL: EspnLeague = EspnLeague {
     standings_base: 700,
     dated_event: false,
 };
+
+/// The Professional Women's Hockey League, filed under [`Sport::Nhl`] (Hockey).
+pub const PWHL: EspnLeague = EspnLeague {
+    sport: Sport::Nhl,
+    name: "PWHL",
+    espn_sport: "hockey",
+    league: "pwhl",
+    last_stat: "points",
+    rank_stat: "points",
+    standings_base: 800,
+    dated_event: false,
+};
+
+/// The ESPN league whose live games the fast lane polls for a row, if any: the
+/// NFL and NBA, and the PWHL among the [`Sport::Nhl`] rows. Other NHL rows go to
+/// the NHL API.
+#[must_use]
+pub fn live_league(sport: Sport, league: &str) -> Option<&'static EspnLeague> {
+    match (sport, league) {
+        (Sport::Nfl, _) => Some(&NFL),
+        (Sport::Nba, _) => Some(&NBA),
+        (Sport::Nhl, l) if l == PWHL.name => Some(&PWHL),
+        _ => None,
+    }
+}
 
 pub const WORLD_CUP: EspnLeague = EspnLeague {
     sport: Sport::Soccer,
@@ -566,14 +593,18 @@ pub async fn fetch_schedule(
 
 // ----- Live scores (fast lane) -----------------------------------------------
 
-/// Where an in-progress game is — "Q2 4:08", "Half", "End Q3", "OT 3:12",
-/// "2OT 1:00". Empty unless the game is in progress. NFL and NBA both play four
-/// quarters, so one rule covers both.
-fn live_label(st: &Status) -> String {
+/// Where an in-progress game is. Football and basketball read "Q2 4:08", "Half",
+/// "End Q3", "OT 3:12", "2OT 1:00" (NFL and NBA both play four quarters); hockey
+/// reads like the NHL feed — "P2 9:14", "P1 INT", "OT 3:12", "SO". Empty unless
+/// the game is in progress.
+fn live_label(st: &Status, lg: &EspnLeague, season_type: i64) -> String {
     if st.r#type.state != "in" {
         return String::new();
     }
     let p = st.period;
+    if lg.espn_sport == "hockey" {
+        return hockey_live_label(st, season_type);
+    }
     let period = match p {
         ..=4 => format!("Q{p}"),
         5 => "OT".to_string(),
@@ -586,9 +617,28 @@ fn live_label(st: &Status) -> String {
     }
 }
 
+/// The hockey half of [`live_label`], for a game already known to be in progress.
+/// Regular-season games past overtime go to a shootout; playoff games play on in
+/// full overtime periods. ESPN's shootout status name is unverified, so a
+/// non-playoff game stands in for it.
+fn hockey_live_label(st: &Status, season_type: i64) -> String {
+    let p = st.period;
+    let period = match p {
+        ..=3 => format!("P{p}"),
+        4 => "OT".to_string(),
+        _ if st.r#type.name == "STATUS_SHOOTOUT" || season_type != 3 => return "SO".to_string(),
+        _ => format!("{}OT", p - 3),
+    };
+    if st.r#type.name == "STATUS_END_PERIOD" {
+        format!("{period} INT")
+    } else {
+        format!("{period} {}", st.display_clock)
+    }
+}
+
 /// One scoreboard event as a fast-lane update; `None` without a numeric id or a
 /// competition.
-fn live_update(e: &Event, sport: Sport) -> Option<LiveUpdate> {
+fn live_update(e: &Event, lg: &EspnLeague) -> Option<LiveUpdate> {
     let id = e.id.parse::<i64>().ok()?;
     let comp = e.competitions.first()?;
     let score = |side: &str| {
@@ -598,12 +648,12 @@ fn live_update(e: &Event, sport: Sport) -> Option<LiveUpdate> {
             .and_then(|c| c.score.parse::<i64>().ok())
     };
     Some(LiveUpdate {
-        sport,
+        sport: lg.sport,
         id,
         status: status_of(&e.status.r#type.state, &e.status.r#type.name),
         score_a: score("away"),
         score_b: score("home"),
-        detail: live_label(&e.status),
+        detail: live_label(&e.status, lg, e.season.kind),
     })
 }
 
@@ -621,10 +671,7 @@ pub async fn fetch_live(
 ) -> Result<Vec<LiveUpdate>, reqwest::Error> {
     let dates = day.strftime("%Y%m%d").to_string();
     let events = fetch_scoreboard_page(client, lg.espn_sport, lg.league, &dates).await?;
-    Ok(events
-        .iter()
-        .filter_map(|e| live_update(e, lg.sport))
-        .collect())
+    Ok(events.iter().filter_map(|e| live_update(e, lg)).collect())
 }
 
 // ----- Standings -------------------------------------------------------------
@@ -719,7 +766,13 @@ fn conferences_from(resp: StandingsResp, lg: &EspnLeague) -> Vec<EventInfo> {
                         team: e.team.full_name(),
                         wins: e.stat_i32("wins"),
                         losses: e.stat_i32("losses"),
-                        ties: e.stat_i32("ties"),
+                        // Hockey's third column is overtime losses (W-L-OTL, as in
+                        // the NHL's table); other leagues' is ties.
+                        ties: e.stat_i32(if lg.espn_sport == "hockey" {
+                            "OTLosses"
+                        } else {
+                            "ties"
+                        }),
                         game_wins: 0,
                         game_losses: 0,
                         // Games-back "-" reads better as an em dash.
@@ -1734,6 +1787,189 @@ fn nba_bracket(events: Vec<Event>) -> Vec<BracketRound> {
     bracket_build::build(&raws)
 }
 
+// ----- PWHL playoff bracket --------------------------------------------------
+
+/// Games a PWHL playoff series needs to be won (best of five).
+const PWHL_WINS_TO_CLINCH: i64 = 3;
+
+/// The Walter Cup bracket for a season (empty outside the playoffs). The
+/// playoffs run from the end of April into June of the season's end year.
+///
+/// # Errors
+///
+/// Returns a `reqwest::Error` if the request fails or the response body
+/// does not deserialize into the expected shape.
+pub async fn fetch_pwhl_bracket(
+    client: &reqwest::Client,
+    lg: &EspnLeague,
+    end_year: i32,
+) -> Result<Vec<BracketRound>, reqwest::Error> {
+    let (Some(start), Some(end)) = (ymd(end_year, 4, 1), ymd(end_year, 7, 15)) else {
+        return Ok(Vec::new());
+    };
+    let events = fetch_scoreboard_events(client, lg.espn_sport, lg.league, start, end).await?;
+    Ok(pwhl_bracket(events))
+}
+
+/// Assemble the PWHL postseason into rounds. ESPN gives these games no round
+/// notes, their ids do not follow the schedule, and `series.completed` stays
+/// false after a clinch. So: group the games by team pair, take each team's
+/// series wins as the most any game of the pair reported (an unplayed game's
+/// block can be empty or stale), orient the pair from its first game so the
+/// sides stay put as home ice alternates, call the winner at
+/// [`PWHL_WINS_TO_CLINCH`] wins, and work out the round from who had already
+/// won a series.
+// A flat procedure: long because it has many steps, not because it nests.
+// A reviewer is the right check on that, not a line count.
+#[allow(clippy::too_many_lines)]
+fn pwhl_bracket(events: Vec<Event>) -> Vec<BracketRound> {
+    use std::collections::HashMap;
+    struct Acc {
+        first: (Timestamp, i64),
+        last: (Timestamp, i64),
+        last_played: Option<(Timestamp, i64)>,
+        team_a: String,
+        team_b: String,
+        id_a: String,
+        id_b: String,
+        wins: HashMap<String, i64>,
+        wins_a: i64,
+        wins_b: i64,
+    }
+    let mut map: HashMap<(String, String), Acc> = HashMap::new();
+    for e in events {
+        if e.season.kind != 3 {
+            continue;
+        }
+        let (Ok(id), Some(ts)) = (e.id.parse::<i64>(), parse_date(&e.date)) else {
+            continue;
+        };
+        let Some(comp) = e.competitions.into_iter().next() else {
+            continue;
+        };
+        let (Some(away), Some(home)) = (
+            comp.competitors.iter().find(|c| c.home_away == "away"),
+            comp.competitors.iter().find(|c| c.home_away == "home"),
+        ) else {
+            continue;
+        };
+        let (ida, idb) = (away.team.id.clone(), home.team.id.clone());
+        if ida.is_empty() || idb.is_empty() {
+            continue;
+        }
+        // ESPN fills undecided slots with placeholder competitors.
+        let (label_a, label_b) = (away.team.label(), home.team.label());
+        if [&label_a, &label_b]
+            .iter()
+            .any(|l| l.is_empty() || l.eq_ignore_ascii_case("TBD"))
+        {
+            continue;
+        }
+        let pair = if ida <= idb {
+            (ida.clone(), idb.clone())
+        } else {
+            (idb.clone(), ida.clone())
+        };
+        let played = (e.status.r#type.state == "post").then_some((ts, id));
+        let wins: HashMap<String, i64> = comp
+            .series
+            .iter()
+            .flat_map(|s| s.competitors.iter().map(|c| (c.id.clone(), c.wins)))
+            .collect();
+        let acc = map.entry(pair).or_insert_with(|| Acc {
+            first: (ts, id),
+            last: (ts, id),
+            last_played: None,
+            team_a: label_a.clone(),
+            team_b: label_b.clone(),
+            id_a: ida.clone(),
+            id_b: idb.clone(),
+            wins: HashMap::new(),
+            wins_a: 0,
+            wins_b: 0,
+        });
+        // Side a is game 1's away team (the lower seed) and side b its home team
+        // (the higher seed), so the orientation holds still as home ice alternates.
+        if (ts, id) < acc.first {
+            acc.first = (ts, id);
+            (acc.team_a, acc.team_b, acc.id_a, acc.id_b) = (label_a, label_b, ida, idb);
+        }
+        if (ts, id) > acc.last {
+            acc.last = (ts, id);
+        }
+        if played > acc.last_played {
+            acc.last_played = played;
+        }
+        // Series wins only go up, so an unplayed game's block cannot lower them.
+        for (tid, w) in wins {
+            let best = acc.wins.entry(tid).or_insert(0);
+            *best = (*best).max(w);
+        }
+    }
+    let mut series: Vec<Acc> = map.into_values().collect();
+    for s in &mut series {
+        s.wins_a = s.wins.get(&s.id_a).copied().unwrap_or(0);
+        s.wins_b = s.wins.get(&s.id_b).copied().unwrap_or(0);
+    }
+    series.sort_by_key(|s| (s.first, s.last.1));
+
+    // Round r = one past the latest round either team has already won through.
+    let mut won_round: HashMap<String, u32> = HashMap::new();
+    let mut placed: Vec<(u32, Acc)> = Vec::new();
+    for s in series {
+        let round = [&s.id_a, &s.id_b]
+            .iter()
+            .filter_map(|id| won_round.get(*id))
+            .max()
+            .map_or(0, |r| r + 1);
+        if s.wins_a >= PWHL_WINS_TO_CLINCH {
+            won_round.insert(s.id_a.clone(), round);
+        } else if s.wins_b >= PWHL_WINS_TO_CLINCH {
+            won_round.insert(s.id_b.clone(), round);
+        }
+        placed.push((round, s));
+    }
+    let mut per_round: HashMap<u32, u32> = HashMap::new();
+    for (r, _) in &placed {
+        *per_round.entry(*r).or_insert(0) += 1;
+    }
+    let mut slot_counter: HashMap<u32, u32> = HashMap::new();
+    let mut raws: Vec<RawSeries> = Vec::new();
+    for (round, s) in placed {
+        let slot = slot_counter.entry(round).or_insert(0);
+        let this_slot = *slot;
+        *slot += 1;
+        let title = match per_round[&round] {
+            1 if round > 0 => "Walter Cup Final".to_string(),
+            2 => "Semifinals".to_string(),
+            4 => "Quarterfinals".to_string(),
+            _ => format!("Round {}", round + 1),
+        };
+        let winner = if s.wins_a >= PWHL_WINS_TO_CLINCH {
+            "a"
+        } else if s.wins_b >= PWHL_WINS_TO_CLINCH {
+            "b"
+        } else {
+            ""
+        };
+        raws.push(RawSeries {
+            section: String::new(),
+            round,
+            slot: this_slot,
+            round_title: title,
+            team_a: s.team_a,
+            team_b: s.team_b,
+            score_a: Some(s.wins_a),
+            score_b: Some(s.wins_b),
+            winner: winner.to_string(),
+            // Link the last game played; a scheduled one has no box score yet.
+            match_id: s.last_played.unwrap_or(s.last).1,
+            feed: [None, None],
+        });
+    }
+    bracket_build::build(&raws)
+}
+
 fn nba_section_rank(section: &str) -> u8 {
     match section {
         "east" => 0,
@@ -1745,6 +1981,205 @@ fn nba_section_rank(section: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pwhl_standings_rows_read_w_l_otl_with_points() {
+        let resp: StandingsResp = serde_json::from_str(
+            r#"{"children":[{"name":"Eastern Conference","abbreviation":"East","standings":{"entries":[
+            {"team":{"displayName":"Montréal Victoire"},"stats":[
+                {"name":"wins","value":22},{"name":"losses","value":6},{"name":"OTLosses","value":2},
+                {"name":"OTWins","value":6},{"name":"points","value":62,"displayValue":"62"}]}]}}]}"#,
+        )
+        .unwrap();
+        let t = conferences_from(resp, &PWHL);
+        assert_eq!(t.len(), 1);
+        assert_eq!(
+            (
+                t[0].event.as_str(),
+                t[0].stage.as_str(),
+                t[0].sport,
+                t[0].tournament_id
+            ),
+            ("PWHL", "Eastern", Sport::Nhl, 800)
+        );
+        let r = &t[0].standings[0];
+        assert_eq!(
+            (r.team.as_str(), r.wins, r.losses, r.ties, r.gb.as_str()),
+            ("Montréal Victoire", 22, 6, 2, "62")
+        );
+    }
+
+    #[test]
+    fn pwhl_bracket_2026_walter_cup() {
+        let sb: Scoreboard =
+            serde_json::from_str(include_str!("testdata/espn_pwhl_postseason_2026.json")).unwrap();
+        let rounds = pwhl_bracket(sb.events);
+        assert_eq!(rounds.len(), 2);
+        assert_eq!(rounds[0].title, "Semifinals");
+        let semis: Vec<_> = rounds[0]
+            .matches
+            .iter()
+            .map(|m| {
+                (
+                    m.team_a.as_str(),
+                    m.team_b.as_str(),
+                    m.score_a,
+                    m.score_b,
+                    m.winner.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            semis,
+            vec![
+                // The builder orders the semifinals to line up with the final
+                // (Charge is its side a), not by first game (Apr 30 Fleet, May 2 Frost).
+                // Each series keeps the sides of its first game (away a, home b).
+                ("Charge", "Fleet", Some(3), Some(1), "a"),
+                ("Frost", "Victoire", Some(2), Some(3), "b"),
+            ]
+        );
+        assert_eq!(rounds[1].title, "Walter Cup Final");
+        let f = &rounds[1].matches[0];
+        assert_eq!(
+            (
+                f.team_a.as_str(),
+                f.team_b.as_str(),
+                f.score_a,
+                f.score_b,
+                f.winner.as_str()
+            ),
+            ("Charge", "Victoire", Some(1), Some(3), "b")
+        );
+        assert_eq!(f.match_id, 401_935_274); // the May 20 clincher
+    }
+
+    /// The first 8 postseason games by date, plus an unplayed Victoire-Frost
+    /// game after them with no series block.
+    fn pwhl_early_postseason_events() -> Vec<Event> {
+        let mut raw: serde_json::Value =
+            serde_json::from_str(include_str!("testdata/espn_pwhl_postseason_2026.json")).unwrap();
+        let mut evs = raw["events"].as_array().unwrap().clone();
+        evs.sort_by_key(|e| e["date"].as_str().unwrap().to_string());
+        evs.truncate(8);
+        let mut extra = evs[6].clone(); // May 9 Victoire at Frost
+        extra["id"] = "401999999".into();
+        extra["date"] = "2026-05-11T23:00Z".into();
+        extra["status"]["type"]["state"] = "pre".into();
+        extra["competitions"][0]["status"]["type"]["state"] = "pre".into();
+        extra["competitions"][0]["status"]["type"]["completed"] = false.into();
+        for c in extra["competitions"][0]["competitors"]
+            .as_array_mut()
+            .unwrap()
+        {
+            c["score"] = "".into();
+        }
+        extra["competitions"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("series");
+        evs.push(extra);
+        raw["events"] = evs.into();
+        serde_json::from_value::<Scoreboard>(raw).unwrap().events
+    }
+
+    #[test]
+    fn pwhl_bracket_ignores_unplayed_games_and_keeps_orientation() {
+        let rounds = pwhl_bracket(pwhl_early_postseason_events());
+        assert_eq!(rounds.len(), 1);
+        assert_eq!(rounds[0].matches.len(), 2);
+        // Two series in one round are never the Final.
+        assert_ne!(rounds[0].title, "Walter Cup Final");
+        let by = |a: &str, b: &str| {
+            rounds[0]
+                .matches
+                .iter()
+                .find(|m| (m.team_a == a && m.team_b == b) || (m.team_a == b && m.team_b == a))
+                .unwrap()
+        };
+        let fleet = by("Fleet", "Charge");
+        assert_eq!(
+            fleet.winner,
+            if fleet.team_a == "Charge" { "a" } else { "b" }
+        );
+        let mut fs = [fleet.score_a.unwrap(), fleet.score_b.unwrap()];
+        fs.sort_unstable();
+        assert_eq!(fs, [1, 3]);
+        let frost = by("Frost", "Victoire");
+        assert_eq!(frost.winner, "");
+        assert_eq!((frost.score_a, frost.score_b), (Some(2), Some(2)));
+        // The cell links the last played game, not the scheduled one after it.
+        assert_ne!(frost.match_id, 401_999_999);
+        let played = pwhl_early_postseason_events()
+            .into_iter()
+            .filter(|e| e.status.r#type.state == "post" && e.id != "401999999")
+            .filter(|e| {
+                let t: Vec<_> = e.competitions[0]
+                    .competitors
+                    .iter()
+                    .map(|c| c.team.label())
+                    .collect();
+                t.iter().any(|l| l == "Frost") && t.iter().any(|l| l == "Victoire")
+            })
+            .max_by_key(|e| e.date.clone())
+            .unwrap();
+        assert_eq!(frost.match_id.to_string(), played.id);
+    }
+
+    #[test]
+    fn pwhl_bracket_lone_round_zero_series_is_not_the_final() {
+        let mut evs = pwhl_early_postseason_events();
+        evs.retain(|e| e.id == "401935394" || e.id == "401935347");
+        let rounds = pwhl_bracket(evs);
+        assert_eq!(rounds.len(), 1);
+        assert_ne!(rounds[0].title, "Walter Cup Final");
+    }
+
+    #[test]
+    fn pwhl_bracket_skips_placeholder_competitors() {
+        let mut evs = pwhl_early_postseason_events();
+        for e in &mut evs {
+            for c in &mut e.competitions[0].competitors {
+                if c.team.id == "135279" {
+                    c.team.short_display_name = "TBD".into();
+                }
+            }
+        }
+        let rounds = pwhl_bracket(evs);
+        assert_eq!(rounds.iter().map(|r| r.matches.len()).sum::<usize>(), 1);
+    }
+
+    #[test]
+    fn pwhl_scoreboard_normalizes_under_hockey() {
+        let sb: Scoreboard =
+            serde_json::from_str(include_str!("testdata/espn_pwhl_scoreboard_20261205.json"))
+                .unwrap();
+        let ms: Vec<NormalizedMatch> = sb
+            .events
+            .into_iter()
+            .filter_map(|e| to_match(e, &PWHL))
+            .collect();
+        assert_eq!(ms.len(), 3);
+        let m = ms.iter().find(|m| m.id == 401_935_191).unwrap();
+        assert_eq!((m.sport, m.league.as_str()), (Sport::Nhl, "PWHL"));
+        assert_eq!(
+            (m.team_a.label.as_str(), m.team_b.label.as_str()),
+            ("Torrent", "Goldeneyes")
+        );
+        assert_eq!(
+            (m.team_a.name.as_str(), m.team_b.name.as_str()),
+            ("Seattle Torrent", "Vancouver Goldeneyes")
+        );
+        assert_eq!((m.team_a.score, m.team_b.score), (Some(2), Some(3)));
+        assert_eq!(m.status, MatchStatus::Finished);
+        assert!(
+            m.team_b_logo.contains("teamlogos/pwhl/500/"),
+            "{}",
+            m.team_b_logo
+        );
+        assert!(m.venue_tz.is_none());
+        assert_eq!(m.streams.len(), 0);
+    }
 
     /// A finished knockout match with real teams (side `w` won).
     fn kn(kind: i64, id: i64, a: &str, b: &str, w: usize) -> KnMatch {
@@ -1983,23 +2418,73 @@ mod tests {
             display_clock: clock.into(),
         };
         assert_eq!(
-            live_label(&st("STATUS_IN_PROGRESS", "in", 2, "4:08")),
+            live_label(&st("STATUS_IN_PROGRESS", "in", 2, "4:08"), &NFL, 2),
             "Q2 4:08"
         );
-        assert_eq!(live_label(&st("STATUS_HALFTIME", "in", 2, "0:00")), "Half");
         assert_eq!(
-            live_label(&st("STATUS_END_PERIOD", "in", 3, "0:00")),
+            live_label(&st("STATUS_HALFTIME", "in", 2, "0:00"), &NFL, 2),
+            "Half"
+        );
+        assert_eq!(
+            live_label(&st("STATUS_END_PERIOD", "in", 3, "0:00"), &NFL, 2),
             "End Q3"
         );
         assert_eq!(
-            live_label(&st("STATUS_IN_PROGRESS", "in", 5, "3:12")),
+            live_label(&st("STATUS_IN_PROGRESS", "in", 5, "3:12"), &NFL, 2),
             "OT 3:12"
         );
         assert_eq!(
-            live_label(&st("STATUS_IN_PROGRESS", "in", 6, "1:00")),
+            live_label(&st("STATUS_IN_PROGRESS", "in", 6, "1:00"), &NFL, 2),
             "2OT 1:00"
         );
-        assert_eq!(live_label(&st("STATUS_FINAL", "post", 4, "0:00")), "");
+        assert_eq!(
+            live_label(&st("STATUS_FINAL", "post", 4, "0:00"), &NFL, 2),
+            ""
+        );
+    }
+
+    #[test]
+    fn hockey_live_labels_match_the_nhl_style() {
+        let st = |state: &str, name: &str, period: i64, clock: &str| Status {
+            r#type: StatusType {
+                state: state.into(),
+                name: name.into(),
+            },
+            period,
+            display_clock: clock.into(),
+        };
+        assert_eq!(
+            live_label(&st("in", "STATUS_IN_PROGRESS", 2, "9:14"), &PWHL, 2),
+            "P2 9:14"
+        );
+        assert_eq!(
+            live_label(&st("in", "STATUS_END_PERIOD", 1, "0:00"), &PWHL, 2),
+            "P1 INT"
+        );
+        assert_eq!(
+            live_label(&st("in", "STATUS_IN_PROGRESS", 4, "3:12"), &PWHL, 2),
+            "OT 3:12"
+        );
+        assert_eq!(
+            live_label(&st("in", "STATUS_IN_PROGRESS", 5, "0:00"), &PWHL, 2),
+            "SO"
+        );
+        assert_eq!(
+            live_label(&st("in", "STATUS_SHOOTOUT", 5, "0:00"), &PWHL, 3),
+            "SO"
+        );
+        assert_eq!(
+            live_label(&st("in", "STATUS_IN_PROGRESS", 5, "0:42"), &PWHL, 3),
+            "2OT 0:42"
+        );
+        assert_eq!(
+            live_label(&st("post", "STATUS_FINAL", 3, "0:00"), &PWHL, 2),
+            ""
+        );
+        assert_eq!(
+            live_label(&st("in", "STATUS_IN_PROGRESS", 2, "4:08"), &NBA, 2),
+            "Q2 4:08"
+        );
     }
 
     /// Captured during SNF on 2026-10-04: DET @ CAR in the 2nd quarter, and the
@@ -2011,7 +2496,7 @@ mod tests {
         let ups: Vec<LiveUpdate> = sb
             .events
             .iter()
-            .filter_map(|e| live_update(e, Sport::Nfl))
+            .filter_map(|e| live_update(e, &NFL))
             .collect();
         assert_eq!(
             ups,

@@ -11,7 +11,7 @@ hidden, so you can check what's on, or catch up on a day you missed, without fin
 out who won.
 
 The site opens on the top Counter-Strike 2, League of Legends and Teamfight Tactics
-events, and a toggle switches it to the NFL, NBA, NHL, MLB, soccer and motorsport. The
+events, and a toggle switches it to the NFL, NBA, NHL, PWHL, MLB, soccer and motorsport. The
 format comes from [plaintextsports.com](https://plaintextsports.com), a text-only
 scoreboard for traditional sports.
 
@@ -19,7 +19,7 @@ scoreboard for traditional sports.
 
 - Scores, standings and brackets stay hidden until you ask. You can show everything at
   once, reveal a single match, or step through a bracket one round at a time.
-- During an NFL, NBA, NHL or MLB game, the score, period and clock update on the page
+- During an NFL, NBA, NHL, PWHL or MLB game, the score, period and clock update on the page
   every 15 seconds, without a reload.
 - Tabs for each sport and chips for each event narrow the schedule. The filter stays in
   the address bar, so you can send someone the exact view you're looking at.
@@ -40,6 +40,7 @@ scoreboard for traditional sports.
 | Teamfight Tactics | Riot's competetft.com and its published sheet |
 | NFL and NBA | ESPN |
 | NHL | the NHL's own API |
+| PWHL | ESPN |
 | MLB | the MLB Stats API |
 | Soccer: the Premier League and the World Cup | ESPN |
 | F1 | Jolpica and OpenF1 |

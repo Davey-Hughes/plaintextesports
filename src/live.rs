@@ -33,11 +33,11 @@ pub struct LiveEntry {
 /// The latest update per game.
 pub type LiveMap = HashMap<(Sport, i64), LiveEntry>;
 
-/// One fast-lane request: an ESPN scoreboard day (NFL/NBA), an NHL score day, or
-/// one MLB lookup by game id.
+/// One fast-lane request: an ESPN scoreboard day for one league (NFL, NBA,
+/// PWHL), an NHL score day, or one MLB lookup by game id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveRequest {
-    Espn(Sport, Date),
+    Espn(&'static crate::espn::EspnLeague, Date),
     Nhl(Date),
     Mlb(Vec<i64>),
 }
@@ -74,22 +74,23 @@ pub fn live_targets(
         .collect()
 }
 
-/// Group targets into the fewest requests: one per (ESPN league, ET day), one per
-/// NHL ET day, and every MLB game in one lookup by id — ESPN first, then NHL,
-/// then MLB.
+/// Group targets into the fewest requests: one per (ESPN league, ET day) — the
+/// PWHL's rows ride ESPN, though they are [`Sport::Nhl`] — one per NHL ET day,
+/// and every MLB game in one lookup by id — ESPN first, then NHL, then MLB.
 #[must_use]
 pub fn plan_requests(targets: &[&NormalizedMatch]) -> Vec<LiveRequest> {
-    let mut espn: Vec<(Sport, Date)> = Vec::new();
+    let mut espn: Vec<(&'static crate::espn::EspnLeague, Date)> = Vec::new();
     let mut nhl = BTreeSet::new();
     let mut mlb = BTreeSet::new();
     for m in targets {
-        match m.sport {
-            Sport::Nfl | Sport::Nba => {
-                let key = (m.sport, et_day(m.begin_at));
-                if !espn.contains(&key) {
-                    espn.push(key);
-                }
+        if let Some(lg) = crate::espn::live_league(m.sport, &m.league) {
+            let key = (lg, et_day(m.begin_at));
+            if !espn.contains(&key) {
+                espn.push(key);
             }
+            continue;
+        }
+        match m.sport {
             Sport::Nhl => {
                 nhl.insert(et_day(m.begin_at));
             }
@@ -101,7 +102,7 @@ pub fn plan_requests(targets: &[&NormalizedMatch]) -> Vec<LiveRequest> {
     }
     let mut out: Vec<LiveRequest> = espn
         .into_iter()
-        .map(|(s, d)| LiveRequest::Espn(s, d))
+        .map(|(lg, d)| LiveRequest::Espn(lg, d))
         .collect();
     out.extend(nhl.into_iter().map(LiveRequest::Nhl));
     if !mlb.is_empty() {
@@ -281,13 +282,30 @@ mod tests {
         assert_eq!(
             plan_requests(&refs),
             [
-                LiveRequest::Espn(Sport::Nfl, oct4),
-                LiveRequest::Espn(Sport::Nba, oct5),
+                LiveRequest::Espn(&crate::espn::NFL, oct4),
+                LiveRequest::Espn(&crate::espn::NBA, oct5),
                 LiveRequest::Nhl(oct4),
                 LiveRequest::Mlb(vec![8, 9]),
             ]
         );
         assert_eq!(plan_requests(&[]), Vec::new());
+    }
+
+    #[test]
+    fn plans_pwhl_rows_on_espn_and_nhl_rows_on_the_nhl_api() {
+        let t = Timestamp::from_second(1_765_051_200).unwrap(); // 2025-12-06T20:00Z
+        let nhl = row(Sport::Nhl, 2_026_020_460, t, MatchStatus::Live);
+        let mut pwhl = row(Sport::Nhl, 401_935_191, t, MatchStatus::Live);
+        pwhl.league = "PWHL".into();
+        let targets = vec![&pwhl, &nhl];
+        let day = et_day(t);
+        assert_eq!(
+            plan_requests(&targets),
+            vec![
+                LiveRequest::Espn(&crate::espn::PWHL, day),
+                LiveRequest::Nhl(day)
+            ]
+        );
     }
 
     #[test]

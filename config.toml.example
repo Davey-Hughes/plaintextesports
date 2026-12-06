@@ -149,7 +149,7 @@ upcoming_days = 30
 idle_poll_secs = 1200
 active_poll_secs = 60
 
-# Live fast lane: while an NFL/NBA/NHL/MLB game is live (or starts within 5
+# Live fast lane: while an NFL/NBA/NHL/PWHL/MLB game is live (or starts within 5
 # min), poll just that day's scoreboards this often, in seconds (min 5).
 live_poll_secs = 10
 

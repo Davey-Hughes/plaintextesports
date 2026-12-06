@@ -78,7 +78,7 @@ struct FileConfig {
     upcoming_days: Option<i64>,
     idle_poll_secs: Option<u64>,
     active_poll_secs: Option<u64>,
-    /// Live fast lane poll interval (s) while an NFL/NBA/NHL/MLB game is live.
+    /// Live fast lane poll interval (s) while an NFL/NBA/NHL/PWHL/MLB game is live.
     live_poll_secs: Option<u64>,
     reminder_lead_minutes: Option<i64>,
     archive_months: Option<i64>,
@@ -302,7 +302,7 @@ pub struct Config {
     /// Poll interval while a match is live or starts soon, to catch final
     /// scores/status promptly.
     pub active_poll: Duration,
-    /// The live fast lane's interval while an NFL/NBA/NHL/MLB game is live or
+    /// The live fast lane's interval while an NFL/NBA/NHL/PWHL/MLB game is live or
     /// about to start — it polls only that day's scoreboards (see `live`).
     pub live_poll: Duration,
     /// Days ahead shown on the homepage "upcoming" view.

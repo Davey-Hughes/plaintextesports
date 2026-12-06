@@ -10,7 +10,7 @@ Back to the [README](../README.md).
 - Polling is **adaptive**: schedules change slowly (and the free tier has no
   live feed), so it idles at ~20 min and bursts to ~1 min only while a match is
   live or starts within ~15 min, to catch final scores/status.
-- A **live fast lane** covers NFL, NBA, NHL and MLB: while one of their games
+- A **live fast lane** covers NFL, NBA, NHL, PWHL and MLB: while one of their games
   is live or starts within 5 min, a separate task polls just that day's
   scoreboard every `live_poll_secs` (default 10 s) and patches score, status and
   a period/clock label (`Q2 4:08`, `P1 INT`, `Bot 4th`) in memory. Open pages

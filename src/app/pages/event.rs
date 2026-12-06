@@ -585,9 +585,10 @@ pub(crate) fn EventPage() -> impl IntoView {
                         // live one (same rule as the per-match ★). A wholly-finished
                         // or only-live event shows the bare title. When the ★ does
                         // show, it's scoped to what the page is about: a single-league
-                        // team sport (MLB/NHL/NBA/NFL) subscribes to the whole sport —
-                        // its league is 1:1 with the sport, the same scope/key as the
-                        // sport tab's ★ (its schedule drops the per-day league ★). A
+                        // team sport (MLB/NBA/NFL) subscribes to the whole sport — its
+                        // league is 1:1 with the sport, the same scope/key as the sport
+                        // tab's ★ (its schedule drops the per-day league ★). Hockey holds
+                        // two leagues (NHL, PWHL), so it takes the league scope below. A
                         // specific edition (an F1 GP, a WEC/WRC round, an esports split
                         // — anything with a series) subscribes to just that edition. A
                         // whole league/season (no series) uses the league scope, in

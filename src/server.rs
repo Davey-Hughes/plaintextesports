@@ -222,8 +222,12 @@ pub async fn get_match_results(
             _ => (None, false),
         };
         // Traditional team sports: a finished game's shared box score.
-        let box_score = if sport.traditional() && !sport.single_entity() && finished {
-            Some(crate::cache::box_score(sport, id).await)
+        let box_score = if sport.traditional()
+            && !sport.single_entity()
+            && finished
+            && crate::cache::has_box_score(sport, &match_view.league)
+        {
+            Some(crate::cache::box_score(sport, &match_view.league, id).await)
         } else {
             None
         };

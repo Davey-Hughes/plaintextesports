@@ -1,5 +1,5 @@
 //! Assemble a traditional-sport postseason into the renderer's [`BracketRound`]
-//! shape, shared by every sport's fetcher (soccer/NFL/NBA/NHL/MLB).
+//! shape, shared by every sport's fetcher (soccer/NFL/NBA/NHL/PWHL/MLB).
 //!
 //! Each fetcher produces a flat list of [`RawSeries`] — one per playoff series (a
 //! best-of-N in the series sports, a single game in soccer/NFL) — tagged with a
