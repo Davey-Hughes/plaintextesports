@@ -32,4 +32,7 @@
 # with this; the match-page refresh is ~1 KiB of the 6. The server half
 # (live.rs, the fetchers, the poller) is `#[cfg(feature = "ssr")]` in lib.rs, so
 # none of it can reach this bundle. Set to 1008 for the usual ~10 KiB headroom.
-gzip_kb=1008
+# Raised 1008 -> 1161 on 2026-12-07: player profile routes render season
+# histories, team splits, and TFT tournament results in the hydration bundle.
+# The release bundle measures 1151 KiB gzip; allow the usual 10 KiB headroom.
+gzip_kb=1161

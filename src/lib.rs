@@ -50,6 +50,8 @@ pub mod openf1;
 #[cfg(feature = "ssr")]
 pub mod pandascore;
 #[cfg(feature = "ssr")]
+mod players;
+#[cfg(feature = "ssr")]
 pub mod push;
 #[cfg(feature = "ssr")]
 pub mod soop;

@@ -15,6 +15,7 @@
 use crate::app::prelude::*;
 use crate::types::{BoxScore, LeaderCard, LineRow, LineScore, PlayerTable, ScoreEvent, StatPair};
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 /// The game-stats section, rendered below the standings. The "Game stats" title
 /// toggles a `key`-scoped, persisted section reveal (and the global scores toggle
@@ -32,7 +33,12 @@ use leptos::prelude::*;
 // and `view!` builds it at the call site, so props are owned by construction —
 // a borrowed prop would need a lifetime the macro has no way to name.
 #[allow(clippy::needless_pass_by_value)]
-pub(crate) fn BoxScoreView(box_score: BoxScore, key: String, live: bool) -> impl IntoView {
+pub(crate) fn BoxScoreView(
+    box_score: BoxScore,
+    key: String,
+    live: bool,
+    #[prop(optional_no_strip)] player_league: Option<&'static str>,
+) -> impl IntoView {
     let live = live || box_score.pending;
     let unavailable = box_score.unavailable;
     let empty = box_score.line.is_none()
@@ -68,14 +74,15 @@ pub(crate) fn BoxScoreView(box_score: BoxScore, key: String, live: bool) -> impl
                     }
                     .into_any()
                 } else {
-                    view! { <BoxScoreBody box_score=box_score.clone() revealed=revealed /> }
+                    view! { <BoxScoreBody box_score=box_score.clone() revealed=revealed player_league=player_league /> }
                         .into_any()
                 }
             })
         })
         .into_any()
     } else {
-        view! { <BoxScoreBody box_score=box_score revealed=revealed /> }.into_any()
+        view! { <BoxScoreBody box_score=box_score revealed=revealed player_league=player_league /> }
+            .into_any()
     };
     view! {
         <section class="detail-section boxscore">
@@ -99,7 +106,11 @@ pub(crate) fn BoxScoreView(box_score: BoxScore, key: String, live: bool) -> impl
 
 /// Everything [`BoxScoreView`] has to show, below its head.
 #[component]
-fn BoxScoreBody(box_score: BoxScore, revealed: Memo<bool>) -> impl IntoView {
+fn BoxScoreBody(
+    box_score: BoxScore,
+    revealed: Memo<bool>,
+    player_league: Option<&'static str>,
+) -> impl IntoView {
     let BoxScore {
         line,
         leaders,
@@ -128,7 +139,7 @@ fn BoxScoreBody(box_score: BoxScore, revealed: Memo<bool>) -> impl IntoView {
         // padding columns are the exception: CSS shows or hides them by `.revealed`.
         <div class="boxscore-body" class:revealed=move || revealed.get()>
             {line.map(|l| view! { <LineScoreGrid line=l /> })}
-            {(!leaders.is_empty()).then(|| view! { <Leaders leaders=leaders /> })}
+            {(!leaders.is_empty()).then(|| view! { <Leaders leaders=leaders player_league=player_league /> })}
             {(!team_stats.is_empty())
                 .then(|| view! { <StatComparison stats=team_stats away=away_name home=home_name /> })}
             // The plays render only once revealed: even with their text hidden,
@@ -138,7 +149,7 @@ fn BoxScoreBody(box_score: BoxScore, revealed: Memo<bool>) -> impl IntoView {
                     .then(|| view! { <ScoringTimeline events=timeline.clone() /> })
             }}
             {(!player_tables.is_empty())
-                .then(|| view! { <PlayerStatTables tables=player_tables team_names=team_names /> })}
+                .then(|| view! { <PlayerStatTables tables=player_tables team_names=team_names player_league=player_league /> })}
         </div>
     }
 }
@@ -267,7 +278,7 @@ fn StatComparison(stats: Vec<StatPair>, away: String, home: String) -> impl Into
 }
 
 #[component]
-fn Leaders(leaders: Vec<LeaderCard>) -> impl IntoView {
+fn Leaders(leaders: Vec<LeaderCard>, player_league: Option<&'static str>) -> impl IntoView {
     let cards = leaders
         .into_iter()
         .map(|l| {
@@ -278,7 +289,7 @@ fn Leaders(leaders: Vec<LeaderCard>) -> impl IntoView {
                 <div class="leader-card">
                     <span class="leader-cat">{l.category}</span>
                     <span class="leader-name bx-spoiler">
-                        {l.name} " " <span class="leader-team">{l.team}</span>
+                        {player_name(l.name, player_league, l.player_id)} " " <span class="leader-team">{l.team}</span>
                     </span>
                     <span class="leader-line bx-spoiler">{l.line}</span>
                 </div>
@@ -318,7 +329,11 @@ fn ScoringTimeline(events: Vec<ScoreEvent>) -> impl IntoView {
 }
 
 #[component]
-fn PlayerStatTables(tables: Vec<PlayerTable>, team_names: Vec<(String, String)>) -> impl IntoView {
+fn PlayerStatTables(
+    tables: Vec<PlayerTable>,
+    team_names: Vec<(String, String)>,
+    player_league: Option<&'static str>,
+) -> impl IntoView {
     let mut prev_team: Option<String> = None;
     let out = tables
         .into_iter()
@@ -355,7 +370,10 @@ fn PlayerStatTables(tables: Vec<PlayerTable>, team_names: Vec<(String, String)>)
                         .collect_view();
                     view! {
                         <tr>
-                            <th class="ps-name">{r.name} <span class="ps-note">{r.note}</span></th>
+                            <th class="ps-name">
+                                {player_name(r.name, player_league, r.player_id)}
+                                <span class="ps-note">{r.note}</span>
+                            </th>
                             {vals}
                         </tr>
                     }
@@ -382,6 +400,14 @@ fn PlayerStatTables(tables: Vec<PlayerTable>, team_names: Vec<(String, String)>)
         })
         .collect_view();
     view! { <div class="player-tables">{out}</div> }
+}
+
+fn player_name(name: String, league: Option<&str>, id: Option<i64>) -> AnyView {
+    if let Some((league, id)) = league.zip(id) {
+        view! { <A href=format!("/player/{league}/{id}")>{name}</A> }.into_any()
+    } else {
+        name.into_any()
+    }
 }
 
 #[cfg(all(test, feature = "ssr"))]
@@ -429,6 +455,39 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn player_names_link_only_when_the_league_has_player_stats() {
+        use leptos_router::{components::Router, location::RequestUrl};
+
+        let html = |league| {
+            Owner::new().with(|| {
+                provide_context(RequestUrl::new("/match/nhl/1"));
+                let score = BoxScore {
+                    leaders: vec![LeaderCard {
+                        name: "Example Player".into(),
+                        player_id: Some(123),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+                view! {
+                    <Router>
+                        <BoxScoreView box_score=score key="nhl-1".into() live=false
+                                      player_league=player_league(Sport::Nhl, league) />
+                    </Router>
+                }
+                .to_html()
+            })
+        };
+
+        let nhl = html("NHL");
+        assert!(nhl.contains("href=\"/player/nhl/123\""));
+        assert!(nhl.contains("leader-name bx-spoiler"));
+        let pwhl = html("PWHL");
+        assert!(pwhl.contains("Example Player"));
+        assert!(!pwhl.contains("/player/"));
     }
 
     /// A finished game's line score over `segments`; the away team scores

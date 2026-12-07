@@ -110,6 +110,21 @@ static TFT_PLACEMENTS: Lazy<RwLock<HashMap<String, Vec<crate::types::TftPlacemen
 // same page in the same request. The UI shows them as tabs + a "current" tab.
 static TFT_STANDINGS: Lazy<RwLock<HashMap<String, Vec<crate::types::TftDayPanel>>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
+const TFT_PLAYER_RESULTS_NS: &str = "tft_player_results";
+type TftPlayerResultsCache = RwLock<HashMap<String, TftPlayerResults>>;
+static TFT_PLAYER_RESULTS: Lazy<TftPlayerResultsCache> = Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// CompeteTFT can reuse the same display name within a year. Player pages are
+/// bound to the upstream tournament ID, even when an event page shares its name.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TftPlayerResults {
+    pub(crate) event: String,
+    pub(crate) placements: Vec<crate::types::TftPlacement>,
+    pub(crate) standings: Vec<crate::types::TftDayPanel>,
+    #[serde(default)]
+    standings_fetched: Option<Timestamp>,
+}
+
 // CompeteTFT extras, same keying + lifecycle as TFT_STANDINGS: per-player stream
 // directory, official broadcast channels, and per-round lobby breakdowns.
 static TFT_STREAMERS: Lazy<RwLock<HashMap<String, Vec<crate::types::TftStreamer>>>> =
@@ -260,6 +275,30 @@ pub fn tft_placements(event: &str) -> Vec<crate::types::TftPlacement> {
 #[must_use]
 pub fn tft_standings(event: &str) -> Vec<crate::types::TftDayPanel> {
     tft_enrichment_get(&TFT_STANDINGS, event)
+}
+
+pub(crate) fn tft_standings_with_id(
+    event: &str,
+) -> (Vec<crate::types::TftDayPanel>, Option<String>) {
+    let results = TFT_PLAYER_RESULTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    results
+        .iter()
+        .filter(|(_, result)| result.event == event && !result.standings.is_empty())
+        .max_by_key(|(id, result)| (result.standings_fetched, *id))
+        .map_or_else(
+            || (tft_standings(event), None),
+            |(id, result)| (result.standings.clone(), Some(id.clone())),
+        )
+}
+
+pub(crate) fn tft_player_results(tournament: &str) -> Option<TftPlayerResults> {
+    TFT_PLAYER_RESULTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(tournament)
+        .cloned()
 }
 
 /// This event's CompeteTFT per-player stream directory (empty until fetched).
@@ -1254,8 +1293,8 @@ struct CachedBoxScore {
     retry_live: bool,
 }
 
-/// Legacy rows have no version and may be missing the new play types.
-const BOX_SCORE_VERSION: u8 = 1;
+/// Legacy rows may be missing play types or player IDs.
+const BOX_SCORE_VERSION: u8 = 2;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredBoxScore<T> {
@@ -1684,7 +1723,7 @@ const MAX_PREWARM_PER_CYCLE: usize = 8;
 /// timeout caps a hung/slow upstream so a single bad endpoint can't stall a page
 /// indefinitely (Orange Cat Blacktop returns slow ~11 s 500s for some sessions);
 /// set generously so it only catches true hangs, not slow-but-valid responses.
-static HTTP: Lazy<reqwest::Client> = Lazy::new(|| {
+pub(crate) static HTTP: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .user_agent(crate::http::USER_AGENT)
         .timeout(std::time::Duration::from_secs(15))
@@ -1834,6 +1873,21 @@ fn load_persisted_standings(tft_retain_days: i64, now: Timestamp) {
     fill_motor("wec_standings", &WEC_STANDINGS);
     fill_motor("motogp_standings", &MOTOGP_STANDINGS);
     restore_tft_caches(tft_retain_days, now);
+    TFT_PLAYER_RESULTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(
+            db_cache_get_ns::<TftPlayerResults>(TFT_PLAYER_RESULTS_NS)
+                .into_iter()
+                .filter(|(_, _, fetched)| within_retention(*fetched, tft_retain_days, now))
+                .map(|(id, mut results, fetched)| {
+                    // Older rows only recorded the overall refresh time.
+                    if !results.standings.is_empty() {
+                        results.standings_fetched.get_or_insert(fetched);
+                    }
+                    (id, results)
+                }),
+        );
     {
         let mut brackets = PLAYOFF_BRACKETS
             .write()
@@ -1979,7 +2033,7 @@ async fn competetft_cycle(
     };
     if let Some(t) = cur_overview {
         match crate::competetft::refresh_from_overview(client, &t, &schedule.events, now).await {
-            Some(data) => apply_competetft(&data, now),
+            Some(data) => apply_competetft(&data, &cur, now),
             None => {
                 leptos::logging::log!("CompeteTFT: no sheet data for tournament {cur} this cycle");
             }
@@ -2320,6 +2374,7 @@ pub fn spawn_poller() {
                 for ns in TFT_CACHE_NAMESPACES {
                     db_cache_prune(ns, cfg.tft_retention_days, now);
                 }
+                db_cache_prune(TFT_PLAYER_RESULTS_NS, cfg.tft_retention_days, now);
             }
             let window_end = now + SignedDuration::from_hours(cfg.upcoming_days * 24);
 
@@ -2920,9 +2975,39 @@ fn competetft_discovery_ids(
 /// SQLite), keyed by its full event name. Empty sections are skipped, so a
 /// partial parse never wipes cached rows.
 #[cfg(feature = "ssr")]
-fn apply_competetft(data: &crate::competetft::CompeteTournamentData, now: Timestamp) {
+fn apply_competetft(
+    data: &crate::competetft::CompeteTournamentData,
+    tournament: &str,
+    now: Timestamp,
+) {
     let ev = crate::types::full_event_name("TFT", &data.tournament);
     store_tft_caches(data, &ev, now);
+    if data.placements.is_empty() && data.standings.is_empty() {
+        return;
+    }
+    let results = {
+        let mut cached = TFT_PLAYER_RESULTS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let results = cached
+            .entry(tournament.to_string())
+            .or_insert_with(|| TftPlayerResults {
+                event: String::new(),
+                placements: Vec::new(),
+                standings: Vec::new(),
+                standings_fetched: None,
+            });
+        results.event = ev;
+        if !data.placements.is_empty() {
+            results.placements.clone_from(&data.placements);
+        }
+        if !data.standings.is_empty() {
+            results.standings.clone_from(&data.standings);
+            results.standings_fetched = Some(now);
+        }
+        results.clone()
+    };
+    db_cache_put(TFT_PLAYER_RESULTS_NS, tournament, &results, now);
 }
 
 /// Load a persisted millisecond timestamp from the meta table.
@@ -7280,6 +7365,45 @@ mod tests {
             "broadcasts -> TFT_BROADCASTS"
         );
         assert_eq!(tft_lobbies(ev).len(), 1, "lobbies -> TFT_LOBBIES");
+    }
+
+    #[test]
+    fn tft_placements_refresh_keeps_the_latest_standings_tournament() {
+        let event = "TFT Standings Freshness Fixture";
+        let now = "2026-07-13T00:00:00Z".parse::<Timestamp>().unwrap();
+        let mut data = crate::competetft::CompeteTournamentData {
+            tournament: "Standings Freshness Fixture".into(),
+            sessions: Vec::new(),
+            placements: Vec::new(),
+            standings: vec![crate::types::TftDayPanel {
+                label: "Older standings".into(),
+                standings: crate::types::TftStandings {
+                    game_count: 1,
+                    rows: Vec::new(),
+                },
+            }],
+            streamers: Vec::new(),
+            broadcasts: Vec::new(),
+            lobbies: Vec::new(),
+            sheet_url: String::new(),
+        };
+        apply_competetft(&data, "79001", now);
+        data.standings[0].label = "Newer standings".into();
+        apply_competetft(&data, "79002", now + SignedDuration::from_secs(1));
+        data.standings.clear();
+        data.placements.push(crate::types::TftPlacement {
+            place: "1".into(),
+            participant: "Winner".into(),
+            prize: "$1".into(),
+        });
+        apply_competetft(&data, "79001", now + SignedDuration::from_secs(2));
+
+        let (panels, id) = tft_standings_with_id(event);
+        assert_eq!(id.as_deref(), Some("79002"));
+        assert_eq!(panels[0].label, "Newer standings");
+        let refreshed = tft_player_results("79001").unwrap();
+        assert_eq!(refreshed.placements[0].participant, "Winner");
+        assert_eq!(refreshed.standings[0].label, "Older standings");
     }
 
     #[test]

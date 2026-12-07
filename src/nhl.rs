@@ -18,7 +18,7 @@ use jiff::{Timestamp, ToSpan};
 use serde::Deserialize;
 use std::collections::HashSet;
 
-const BASE: &str = "https://api-web.nhle.com/v1";
+pub(crate) const BASE: &str = "https://api-web.nhle.com/v1";
 
 // ----- Schedule --------------------------------------------------------------
 
@@ -892,6 +892,8 @@ struct RawPbgTeam {
 }
 #[derive(Deserialize, Default)]
 struct RawSkater {
+    #[serde(rename = "playerId")]
+    player_id: Option<i64>,
     #[serde(default)]
     name: NameDefault,
     #[serde(default)]
@@ -1005,6 +1007,7 @@ fn skater_table(abbrev: &str, team: &RawPbgTeam) -> PlayerTable {
         .chain(team.defense.iter())
         .map(|s| PlayerRow {
             name: s.name.default.clone(),
+            player_id: s.player_id.filter(|id| *id > 0),
             note: s.position.clone(),
             values: vec![
                 s.goals.to_string(),
@@ -1040,6 +1043,7 @@ fn goalie_table(abbrev: &str, team: &RawPbgTeam) -> PlayerTable {
                 .map_or_default(|(a, b)| (a.to_string(), b.to_string()));
             PlayerRow {
                 name: g.name.default.clone(),
+                player_id: (g.player_id > 0).then_some(g.player_id),
                 note: String::new(),
                 values: vec![sa, sv, g.goals_against.to_string(), g.toi.clone()],
             }
@@ -1166,6 +1170,7 @@ pub fn to_box_score(landing: &RawLanding, rr: &RawRightRail, bs: &RawNhlBox) -> 
             };
             LeaderCard {
                 name: s.name.default.clone(),
+                player_id: (s.player_id > 0).then_some(s.player_id),
                 team: s.team_abbrev.clone(),
                 category: format!("★{}", s.star),
                 line,
@@ -1325,6 +1330,12 @@ mod boxscore_tests {
             .find(|t| t.title.starts_with("Skaters"))
             .unwrap();
         assert!(!skaters.rows.is_empty(), "skater rows populated");
+        // The display name is abbreviated; the upstream ID must survive caching
+        // so the first row still links to the correct player.
+        assert_eq!(
+            serde_json::to_value(&skaters.rows[0]).unwrap()["player_id"],
+            8_480_840
+        );
         assert_eq!(
             skaters.rows[0].values.len(),
             skaters.columns.len(),

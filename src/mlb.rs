@@ -14,7 +14,7 @@ use jiff::{Timestamp, ToSpan};
 use serde::Deserialize;
 use std::collections::HashSet;
 
-const BASE: &str = "https://statsapi.mlb.com/api/v1";
+pub(crate) const BASE: &str = "https://statsapi.mlb.com/api/v1";
 /// The live feed only exists under v1.1.
 const FEED_BASE: &str = "https://statsapi.mlb.com/api/v1.1";
 
@@ -1140,6 +1140,7 @@ struct RawPlayer {
 
 #[derive(Deserialize, Default)]
 struct RawPerson {
+    id: Option<i64>,
     #[serde(default, rename = "fullName")]
     full_name: String,
 }
@@ -1326,6 +1327,7 @@ fn batting_table(t: &RawBsTeam) -> PlayerTable {
         .filter_map(|id| t.players.get(&format!("ID{id}")))
         .map(|p| PlayerRow {
             name: p.person.full_name.clone(),
+            player_id: p.person.id.filter(|id| *id > 0),
             note: p.position.abbreviation.clone(),
             values: vec![
                 i(p.stats.batting.at_bats),
@@ -1355,6 +1357,7 @@ fn pitching_table(t: &RawBsTeam) -> PlayerTable {
         .filter_map(|id| t.players.get(&format!("ID{id}")))
         .map(|p| PlayerRow {
             name: p.person.full_name.clone(),
+            player_id: p.person.id.filter(|id| *id > 0),
             note: p.position.abbreviation.clone(),
             values: vec![
                 p.stats.pitching.innings.clone().unwrap_or_default(),
@@ -1494,6 +1497,7 @@ pub fn to_box_score(ls: &RawLinescore, bs: &RawBoxscore, feed: &RawFeed) -> BoxS
             };
             LeaderCard {
                 name: p.player.person.full_name.clone(),
+                player_id: p.player.person.id.filter(|id| *id > 0),
                 team: String::new(),
                 category: "Top performer".into(),
                 line,

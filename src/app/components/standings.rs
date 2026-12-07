@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use crate::app::prelude::*;
 use crate::types::{TftDayPanel, TftStandings};
 use leptos::prelude::*;
+use leptos_router::components::A;
 
 /// The drivers' and constructors' championship standings as of a GP's round,
 /// shown on the F1 event page. Spoiler-gated as one block (it encodes results).
@@ -257,7 +258,7 @@ fn grid_cols(l: &TabLayout, trailing: &[usize]) -> String {
 /// A raw day-panel grid: rank · player · per-game points · total. The game columns
 /// are the shared `max_games` width (blank past this day's own game count), so the
 /// total column lines up with the other tabs. Reveal-blanked.
-fn day_grid_view(s: &TftStandings, l: &TabLayout, show: bool) -> AnyView {
+fn day_grid_view(s: &TftStandings, l: &TabLayout, show: bool, tournament: Option<&str>) -> AnyView {
     let max_games = l.max_games;
     // Prize is its own column after "Total" (there's room), rather than borrowing a
     // game cell. Omitted entirely when no row carries one.
@@ -319,6 +320,11 @@ fn day_grid_view(s: &TftStandings, l: &TabLayout, show: bool) -> AnyView {
             } else {
                 (String::new(), String::new())
             };
+            let name = if let Some(id) = tournament.filter(|_| tft_real(&name)) {
+                view! { <A href=tft_player_path(id, &name)>{name}</A> }.into_any()
+            } else {
+                name.into_any()
+            };
             let prize_cell = has_prize_col.then(|| {
                 let p = if show { prize.clone() } else { String::new() };
                 view! { <span class="tft-prize">{p}</span> }
@@ -359,11 +365,18 @@ fn day_grid_view(s: &TftStandings, l: &TabLayout, show: bool) -> AnyView {
 /// prize). One spoiler reveal gates them all; the tab bar and positions stay
 /// visible while the values hide. Defaults to the latest day's tab.
 #[component]
-fn TftResultsTabs(panels: Vec<TftDayPanel>, event: String) -> impl IntoView {
+fn TftResultsTabs(
+    panels: Vec<TftDayPanel>,
+    event: String,
+    tournament: Option<String>,
+) -> impl IntoView {
     if panels.is_empty() {
         return ().into_any();
     }
-    let (revealed, toggle) = section_reveal(format!("tftres:{event}"));
+    let reveal_key = tournament
+        .as_ref()
+        .map_or_else(|| format!("tftres:{event}"), |id| format!("tftres:id:{id}"));
+    let (revealed, toggle) = section_reveal(reveal_key);
     // Tabs are the day panels; the latest is the default. (The old synthesized
     // "Current" tab is gone: each panel now carries the full field itself, with
     // eliminated players greyed and carrying their prize.)
@@ -389,7 +402,12 @@ fn TftResultsTabs(panels: Vec<TftDayPanel>, event: String) -> impl IntoView {
         let show = revealed.get();
         let idx = active.get();
         let days = panels.get_value();
-        day_grid_view(&days[idx.min(days.len() - 1)].standings, &layout, show)
+        day_grid_view(
+            &days[idx.min(days.len() - 1)].standings,
+            &layout,
+            show,
+            tournament.as_deref(),
+        )
     };
     view! {
         <section class="detail-section" id="tftsec-results">
@@ -412,31 +430,19 @@ fn TftResultsTabs(panels: Vec<TftDayPanel>, event: String) -> impl IntoView {
     .into_any()
 }
 
-/// A TFT event's results — the tournament's day/stage standings panels plus its
-/// final placements, shown as tabs ([`TftResultsTabs`]). Self-contained: it owns
-/// the two TFT-poller-cache resources keyed by `event` (the full event
-/// name; empty → nothing renders), so it drops into both the event page and the
-/// front-page single-event section.
+/// A TFT event's results (day/stage tabs), from the poller's cache. Carry the
+/// requested event name with each payload so transitional renders keep their
+/// reveal scope and player links tied to the standings they actually display.
 #[component]
 pub(crate) fn TftEventResults(event: Signal<String>) -> impl IntoView {
     let panels = Resource::new(
         move || event.get(),
         |ev| async move {
             if ev.is_empty() {
-                Vec::new()
-            } else {
-                get_tft_standings(ev).await.unwrap_or_default()
+                return None;
             }
-        },
-    );
-    let placements = Resource::new(
-        move || event.get(),
-        |ev| async move {
-            if ev.is_empty() {
-                Vec::new()
-            } else {
-                get_tft_placements(ev).await.unwrap_or_default()
-            }
+            let results = get_tft_standings(ev.clone()).await.ok()?;
+            Some((ev, results))
         },
     );
     view! {
@@ -444,21 +450,11 @@ pub(crate) fn TftEventResults(event: Signal<String>) -> impl IntoView {
         // single-event filter — keeps the current tabs up while the next loads.
         <Transition>
             {move || {
-                let ev = event.get();
-                if ev.is_empty() {
-                    return ().into_any();
-                }
-                let ps = panels.get().unwrap_or_default();
-                let pl = placements.get().unwrap_or_default();
-                // Show only when there's real content: at least one non-empty day
-                // panel, or a decided placement. (An untouched all-"TBD" prizepool
-                // with no standings renders nothing.)
-                let has_panels = ps.iter().any(|p| !p.standings.is_empty());
-                let has_decided = pl.iter().any(|x| tft_real(&x.participant));
-                if !has_panels && !has_decided {
-                    return ().into_any();
-                }
-                view! { <TftResultsTabs panels=ps event=ev /> }.into_any()
+                panels.get().flatten()
+                    .filter(|(_, (ps, _))| ps.iter().any(|p| !p.standings.is_empty()))
+                    .map(|(ev, (ps, tournament))| {
+                        view! { <TftResultsTabs panels=ps event=ev tournament=tournament /> }
+                    })
             }}
         </Transition>
     }
@@ -503,6 +499,39 @@ pub(crate) fn TraditionalStandings(league: Memo<String>) -> impl IntoView {
 mod tests {
     use super::{grid_cols, tab_layout, tft_real};
     use crate::types::{TftDayPanel, TftStandingRow, TftStandings};
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn tft_standings_reveals_are_isolated_between_same_name_tournaments() {
+        use super::TftResultsTabs;
+        use crate::app::RevealedSections;
+        use leptos::prelude::*;
+        use leptos_router::{components::Router, location::RequestUrl};
+        use std::collections::HashSet;
+
+        Owner::new().with(|| {
+            let event = "TFT Shared Name".to_string();
+            provide_context(RequestUrl::new("/event/tft/TFT%20Shared%20Name"));
+            provide_context(RevealedSections(RwSignal::new(HashSet::from([
+                "tftres:id:101".into(),
+                format!("tftres:{event}"),
+            ]))));
+            let render = |id: Option<&str>, name: &str| {
+                let panels = vec![panel("Day 1", 1, vec![row("1", name, "20", &["20"], "")])];
+                let event = event.clone();
+                let tournament = id.map(str::to_string);
+                view! {
+                    <Router>
+                        <TftResultsTabs panels=panels event=event tournament=tournament />
+                    </Router>
+                }
+                .to_html()
+            };
+            assert!(render(Some("101"), "FirstPlayer").contains("/player/tft/101/FirstPlayer"));
+            assert!(!render(Some("202"), "SecondPlayer").contains("SecondPlayer"));
+            assert!(render(None, "LegacyPlayer").contains("LegacyPlayer"));
+        });
+    }
 
     fn row(rank: &str, name: &str, total: &str, games: &[&str], prize: &str) -> TftStandingRow {
         TftStandingRow {

@@ -3604,6 +3604,94 @@ a.bk-team-link {
   }
 }
 
+.ps-wrap { overflow-x: auto; }
+table.player-stats {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  th, td { padding: 0.2rem 0.45rem; text-align: right; white-space: nowrap; }
+  .ps-name { text-align: left; }
+  td { min-width: 1.6rem; }
+}
+.player-profile table.player-stats {
+  th:first-child, td:first-child { text-align: left; }
+}
+
+.seasonal-player-stats {
+  .season-stats, .season-history { margin-top: 1rem; }
+  summary { color: var(--link); cursor: pointer; }
+  h2 { margin: 0; font-size: 0.95rem; }
+  .stats-team { color: var(--muted); font-size: 0.85rem; margin: 0.15rem 0 0; }
+  .season-history h2 small { color: var(--muted); font-weight: 400; }
+
+  .stat-highlights {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr));
+    gap: 0.45rem 0.75rem;
+    margin: 0.35rem 0 0.7rem;
+    font-variant-numeric: tabular-nums;
+
+    div { min-width: 0; overflow-wrap: anywhere; }
+    dt { color: var(--muted); font-size: 0.85em; }
+    dd { margin: 0; font-weight: 600; }
+    abbr { text-decoration: none; }
+  }
+
+  .stat-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    align-items: start;
+    gap: 1rem;
+    margin: 0.75rem 0;
+  }
+
+  .stat-group {
+    min-width: 0;
+    h3, h4 { margin: 0 0 0.25rem; font-size: 0.95rem; }
+  }
+
+  .stat-table {
+    border-collapse: collapse;
+    width: 100%;
+    table-layout: fixed;
+    font-variant-numeric: tabular-nums;
+    th, td {
+      padding: 0.3rem 0.35rem;
+      text-align: right;
+      overflow-wrap: anywhere;
+    }
+    thead th { color: var(--muted); font-size: 0.8em; }
+    thead th:first-child { width: 48%; }
+    th:first-child, .history-detail { text-align: left; }
+    tbody th { font-weight: 400; }
+    tbody tr { border-top: 1px solid var(--border); }
+  }
+
+  .history-table {
+    margin-top: 0.4rem;
+    > thead > tr > th:first-child { width: 44%; }
+    abbr { text-decoration: none; }
+  }
+
+  .team-detail {
+    margin-top: 0.55rem;
+    > h3 { margin: 0; font-size: 0.9rem; }
+  }
+
+  .history-season {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--link);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+
+    &[aria-expanded="true"], &:hover { text-decoration: underline; }
+    small { color: var(--muted); }
+  }
+}
+
 .boxscore {
   .boxscore-body { display: flex; flex-direction: column; gap: 1.5rem; margin-top: 0.75rem; }
   .boxscore-subhead { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.03em; opacity: 0.7; margin: 0 0 0.35rem; }
@@ -3617,15 +3705,15 @@ a.bk-team-link {
   .boxscore-body:not(.revealed) .ls-extra,
   .boxscore-body.revealed .ls-pad { display: none; }
 
-  .ls-wrap, .ps-wrap { overflow-x: auto; }
-  table.linescore, table.player-stats { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-  table.linescore th, table.linescore td, table.player-stats th, table.player-stats td {
+  .ls-wrap { overflow-x: auto; }
+  table.linescore { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  table.linescore th, table.linescore td {
     padding: 0.2rem 0.45rem; text-align: right; white-space: nowrap;
   }
-  table.linescore .ls-team, table.player-stats .ps-name { text-align: left; }
+  table.linescore .ls-team { text-align: left; }
   // Value cells keep a min width so blanked (spoiler-hidden) cells reserve the
   // same space and revealing doesn't reflow the columns.
-  table.linescore td, table.player-stats td { min-width: 1.6rem; }
+  table.linescore td { min-width: 1.6rem; }
   table.linescore .ls-total { font-weight: 600; border-left: 1px solid var(--border, #333); }
   .ps-note { opacity: 0.55; font-weight: 400; margin-left: 0.3rem; font-size: 0.8em; }
 

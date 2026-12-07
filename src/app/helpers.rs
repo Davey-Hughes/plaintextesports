@@ -200,6 +200,26 @@ pub(crate) fn event_path(sport: Sport, name: &str) -> String {
     format!("/event/{}/{}", sport.slug(), enc_segment(name))
 }
 
+/// Only leagues with player stats available get links from their box scores.
+pub(crate) fn player_league(sport: Sport, league: &str) -> Option<&'static str> {
+    match sport {
+        Sport::Nfl => Some("nfl"),
+        Sport::Nba => Some("nba"),
+        Sport::Nhl if league != "PWHL" => Some("nhl"),
+        Sport::Mlb => Some("mlb"),
+        Sport::Soccer => Some("soccer"),
+        _ => None,
+    }
+}
+
+pub(crate) fn tft_player_path(tournament: &str, participant: &str) -> String {
+    format!(
+        "/player/tft/{}/{}",
+        enc_segment(tournament),
+        enc_segment(participant)
+    )
+}
+
 /// A team name rendered as a link to its team page — or plain text when the
 /// opponent isn't a real team yet (TBD / empty name). `name` keys the page;
 /// `sport` scopes the URL (see [`team_path`]).

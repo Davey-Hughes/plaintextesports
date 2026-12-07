@@ -365,6 +365,7 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
         ..
     } = d;
     let m = match_view.expect("found implies match_view");
+    let player_league = player_league(m.sport, &m.league);
     // This match's time is the reveal "end" for every section reveal on the page
     // (its results, the series rows), so they prune ~a week past the match.
     provide_context(RevealEnd(m.begin_at_ms));
@@ -778,14 +779,14 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
             {move || {
                 let shown = results.shown(&muid);
                 if shown.is_some() || live_box_score {
-                    game_stats(shown, muid.clone(), is_live, box_score_expected).into_any()
+                    game_stats(shown, muid.clone(), is_live, box_score_expected, player_league).into_any()
                 } else {
                     let key = muid.clone();
                     let fallback_key = key.clone();
                     view! {
-                        <Transition fallback=move || game_stats(None, fallback_key.clone(), false, box_score_expected)>
+                        <Transition fallback=move || game_stats(None, fallback_key.clone(), false, box_score_expected, player_league)>
                             {move || {
-                                game_stats(results.first_load(&key), key.clone(), false, box_score_expected)
+                                game_stats(results.first_load(&key), key.clone(), false, box_score_expected, player_league)
                             }}
                         </Transition>
                     }
@@ -823,6 +824,7 @@ fn game_stats(
     key: String,
     live: bool,
     expected: bool,
+    player_league: Option<&'static str>,
 ) -> Option<impl IntoView> {
     r.and_then(|r| r.box_score)
         .or_else(|| {
@@ -831,7 +833,7 @@ fn game_stats(
                 ..Default::default()
             })
         })
-        .map(|bs| view! { <BoxScoreView box_score=bs key=key live=live /> })
+        .map(|bs| view! { <BoxScoreView box_score=bs key=key live=live player_league=player_league /> })
 }
 
 /// Split a stream URL into a friendly (site, channel), e.g.

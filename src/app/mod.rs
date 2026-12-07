@@ -2,7 +2,7 @@ use crate::types::Sport;
 use leptos::prelude::*;
 use leptos_meta::{HashedStylesheet, MetaTags, Title, provide_meta_context};
 use leptos_router::{
-    ParamSegment, StaticSegment,
+    OptionalParamSegment, ParamSegment, StaticSegment,
     components::{Route, Router, Routes},
 };
 use std::collections::{BTreeMap, HashSet};
@@ -623,6 +623,11 @@ pub fn App() -> impl IntoView {
                         <Route
                             path=(StaticSegment("team"), ParamSegment("sport"), ParamSegment("name"))
                             view=TeamPage
+                        />
+                        <Route
+                            path=(StaticSegment("player"), ParamSegment("league"), ParamSegment("id"),
+                                  OptionalParamSegment("participant"))
+                            view=PlayerPage
                         />
                         <Route path=StaticSegment("notifications") view=NotificationsPage />
                         <Route path=StaticSegment("about") view=AboutPage />

@@ -967,8 +967,19 @@ struct RawAthleteLine {
 }
 #[derive(Deserialize, Default)]
 struct RawAthlete {
+    #[serde(default)]
+    id: serde_json::Value,
     #[serde(default, rename = "displayName")]
     display_name: String,
+}
+
+impl RawAthlete {
+    fn player_id(&self) -> Option<i64> {
+        self.id
+            .as_i64()
+            .or_else(|| self.id.as_str()?.parse().ok())
+            .filter(|id| *id > 0)
+    }
 }
 #[derive(Deserialize, Default)]
 struct RawTeamLeaders {
@@ -1277,6 +1288,7 @@ pub fn to_box_score(s: &RawSummary, lg: &EspnLeague) -> BoxScore {
                 let e = cat.leaders.first()?;
                 Some(LeaderCard {
                     name: e.athlete.display_name.clone(),
+                    player_id: e.athlete.player_id(),
                     team: abbr.clone(),
                     category: cat.display_name.clone(),
                     line: e.display_value.clone(),
@@ -1308,6 +1320,7 @@ pub fn to_box_score(s: &RawSummary, lg: &EspnLeague) -> BoxScore {
                         .iter()
                         .map(|a| PlayerRow {
                             name: a.athlete.display_name.clone(),
+                            player_id: a.athlete.player_id(),
                             note: String::new(),
                             values: a.stats.clone(),
                         })

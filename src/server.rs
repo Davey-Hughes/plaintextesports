@@ -17,8 +17,8 @@
 use crate::types::Sport;
 use crate::types::{
     EventInfo, F1Result, F1Standings, MatchDetail, MatchResults, MotorResult, MotorStandings,
-    ReminderReq, ScheduleView, SiteInfo, StreamView, SubscribeReq, TftDayPanel, TftLobbyRound,
-    TftPlacement, TftStreamerSection,
+    PlayerProfile, ReminderReq, ScheduleView, SiteInfo, StreamView, SubscribeReq, TftDayPanel,
+    TftLobbyRound, TftPlacement, TftStreamerSection,
 };
 use leptos::prelude::*;
 
@@ -416,6 +416,36 @@ pub async fn get_team_schedule(
     }
 }
 
+/// Fetch a player's stats on demand, or read their standings from a cached TFT sheet.
+#[server(GetPlayerProfile, "/api")]
+pub async fn get_player_profile(
+    league: String,
+    id: String,
+    participant: Option<String>,
+) -> Result<Option<PlayerProfile>, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        match (league.as_str(), participant) {
+            ("tft", Some(name)) => Ok(crate::players::tft(&id, &name)),
+            (_, None) => {
+                let Ok(id) = id.parse() else {
+                    return Ok(None);
+                };
+                crate::players::profile(&league, id).await.map_err(|err| {
+                    leptos::logging::warn!("Player stats ({league} {id}): {err}");
+                    ServerFnError::new("Could not load player stats.")
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (league, id, participant);
+        Ok(None)
+    }
+}
+
 /// Standings/bracket for every stage of an event (by league name), in order —
 /// e.g. Swiss Stage 1/2/3 then the Playoffs bracket. Empty stages are dropped.
 /// `sport` scopes the lookup (see [`get_event_schedule`]); an empty or unknown
@@ -522,18 +552,20 @@ pub async fn get_tft_placements(event: String) -> Result<Vec<TftPlacement>, Serv
 }
 
 /// A TFT tournament's lobby standings (rank · player · per-game points · total),
-/// by full event name. Empty for non-TFT events / before results exist. Served
-/// from the poller cache — never fetched per request.
+/// by full event name, with the source tournament ID when known. Empty for
+/// non-TFT events or before results exist. Served from the poller cache.
 #[server(GetTftStandings, "/api")]
-pub async fn get_tft_standings(event: String) -> Result<Vec<TftDayPanel>, ServerFnError> {
+pub async fn get_tft_standings(
+    event: String,
+) -> Result<(Vec<TftDayPanel>, Option<String>), ServerFnError> {
     #[cfg(feature = "ssr")]
     {
-        Ok(crate::cache::tft_standings(&event))
+        Ok(crate::cache::tft_standings_with_id(&event))
     }
     #[cfg(not(feature = "ssr"))]
     {
         let _ = event;
-        Ok(Vec::new())
+        Ok((Vec::new(), None))
     }
 }
 

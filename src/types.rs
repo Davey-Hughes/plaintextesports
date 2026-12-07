@@ -1348,6 +1348,8 @@ pub struct StatPair {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaderCard {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_id: Option<i64>,
     pub team: String,
     pub category: String,
     pub line: String,
@@ -1365,9 +1367,32 @@ pub struct PlayerTable {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerRow {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_id: Option<i64>,
     pub note: String,
     pub values: Vec<String>,
 }
+
+/// The available season or tournament statistics for a single player.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlayerProfile {
+    pub name: String,
+    pub sport: Sport,
+    pub league: String,
+    pub team: String,
+    /// The player's position, or the tournament name for TFT.
+    pub subtitle: String,
+    pub tables: Vec<PlayerProfileTable>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlayerProfileTable {
+    pub title: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+pub(crate) const ALL_TEAMS: &str = "All teams";
 
 /// A chronological scoring/key event for the timeline.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1680,6 +1705,7 @@ mod tests {
             }],
             leaders: vec![LeaderCard {
                 name: "A. Ruiz".into(),
+                player_id: Some(123),
                 team: "BAL".into(),
                 category: "Top performer".into(),
                 line: "3-4, 2 HR".into(),
@@ -1690,6 +1716,7 @@ mod tests {
                 columns: vec!["AB".into(), "H".into()],
                 rows: vec![PlayerRow {
                     name: "A. Ruiz".into(),
+                    player_id: None,
                     note: "SS".into(),
                     values: vec!["4".into(), "3".into()],
                 }],
