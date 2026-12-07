@@ -1217,6 +1217,9 @@ impl MotorResultRef {
 pub struct MatchDetail {
     pub found: bool,
     pub match_view: Option<MatchView>,
+    /// Whether this match has an upstream box score, even before results load.
+    #[serde(default)]
+    pub has_box_score: bool,
     pub streams: Vec<StreamView>,
     pub event: EventInfo,
     /// Extra standings tables shown below `event` — used by MLB to show each
@@ -1253,13 +1256,13 @@ pub struct MatchResults {
     /// 500 / not yet posted) — the page shows a "results not available" note.
     #[serde(default)]
     pub unavailable: bool,
-    /// For a finished traditional team-sports game: its shared box score. `None`
-    /// for esports / F1 / motorsport / upcoming.
+    /// For a traditional team-sports game, live or final: its shared box score.
+    /// `None` for esports / F1 / motorsport / upcoming.
     #[serde(default)]
     pub box_score: Option<BoxScore>,
 }
 
-/// A sport-agnostic post-game box score, rendered by the shared components in
+/// A sport-agnostic box score, live or final, rendered by the shared components in
 /// `src/app/components/boxscore.rs`. Every sport's normalizer produces this; the
 /// UI only ever sees this, so all sports render identically. All fields are
 /// emptyable — a sport fills what it has. Integer shares (not floats) keep the
@@ -1281,10 +1284,15 @@ pub struct BoxScore {
     pub player_tables: Vec<PlayerTable>,
     #[serde(default)]
     pub timeline: Vec<ScoreEvent>,
-    /// Finished game whose upstream returned nothing usable → show the existing
-    /// "not available" placeholder rather than an empty section.
+    /// A fetch that returned nothing usable → show the "not available"
+    /// placeholder rather than an empty section.
     #[serde(default)]
     pub unavailable: bool,
+    /// The copy came from a document that did not yet say the game was over, so
+    /// the page keeps refreshing it. Copies already in the DB (always final) lack
+    /// it and read as settled.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// One game/map of a multi-game series (esports). A nested `BoxScore` reuses the
@@ -1305,6 +1313,13 @@ pub struct LineScore {
     /// Aggregate columns to the right of the grid (e.g. R/H/E); each carries the
     /// away+home values so it renders in the same two-column body.
     pub totals: Vec<StatPair>,
+    /// How many of `segments` are regulation (innings 1–9, periods 1–3,
+    /// quarters, halves). While the section is hidden the grid shows exactly
+    /// this many columns, so overtime, extra time, a shootout or extra innings
+    /// stay out of sight until revealed. Set when the box score is served
+    /// (`cache::box_score`); 0 means every segment shows.
+    #[serde(default)]
+    pub regulation: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1655,6 +1670,7 @@ mod tests {
                     home: "5".into(),
                     away_share: None,
                 }],
+                regulation: 0,
             }),
             team_stats: vec![StatPair {
                 label: "Hits".into(),
@@ -1687,6 +1703,7 @@ mod tests {
             }],
             games: Vec::new(),
             unavailable: false,
+            pending: false,
         };
         let json = serde_json::to_string(&bs).unwrap();
         let back: BoxScore = serde_json::from_str(&json).unwrap();

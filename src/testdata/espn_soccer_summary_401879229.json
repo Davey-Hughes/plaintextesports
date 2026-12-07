@@ -1,0 +1,2491 @@
+{
+  "header": {
+    "id": "401879229",
+    "uid": "s:600~l:700~e:401879229",
+    "season": {
+      "year": 2026,
+      "current": true,
+      "type": 14308,
+      "name": "2026-27 English Premier League"
+    },
+    "timeValid": true,
+    "competitions": [
+      {
+        "id": "401879229",
+        "uid": "s:600~l:700~e:401879229~c:401879229",
+        "date": "2026-11-29T12:00Z",
+        "neutralSite": false,
+        "conferenceCompetition": false,
+        "boxscoreAvailable": true,
+        "commentaryAvailable": true,
+        "liveAvailable": false,
+        "onWatchESPN": false,
+        "recent": false,
+        "wallclockAvailable": true,
+        "boxscoreSource": "full",
+        "playByPlaySource": "full",
+        "competitors": [
+          {
+            "id": "368",
+            "uid": "s:600~t:368",
+            "order": 0,
+            "homeAway": "home",
+            "winner": false,
+            "team": {
+              "id": "368",
+              "guid": "c531d4dd-ea53-c1fc-9c91-c7f8f31b5a40",
+              "uid": "s:600~t:368",
+              "location": "Everton",
+              "name": "Everton",
+              "nickname": "Toffees",
+              "abbreviation": "EVE",
+              "displayName": "Everton",
+              "shortDisplayName": "Everton",
+              "color": "0606fa",
+              "alternateColor": "ffffff",
+              "logos": [
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/soccer/500/368.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "default"
+                  ],
+                  "lastUpdated": "2024-01-04T17:49Z"
+                },
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/368.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "dark"
+                  ],
+                  "lastUpdated": "2024-01-04T17:52Z"
+                }
+              ],
+              "groups": {
+                "name": "2026-27 English Premier League"
+              },
+              "links": [
+                {
+                  "rel": [
+                    "clubhouse",
+                    "desktop",
+                    "team"
+                  ],
+                  "href": "https://www.espn.com/soccer/club/_/id/368/everton",
+                  "text": "Clubhouse"
+                }
+              ],
+              "form": "LDLWW"
+            },
+            "score": "1",
+            "linescores": [
+              {
+                "displayValue": "1"
+              },
+              {
+                "displayValue": "0"
+              }
+            ],
+            "record": [
+              {
+                "type": "total",
+                "summary": "4-5-3",
+                "displayValue": "4-5-3"
+              },
+              {
+                "type": "points",
+                "summary": "17",
+                "displayValue": "17"
+              }
+            ],
+            "possession": false
+          },
+          {
+            "id": "364",
+            "uid": "s:600~t:364",
+            "order": 1,
+            "homeAway": "away",
+            "winner": false,
+            "team": {
+              "id": "364",
+              "guid": "a47fbcec-c948-cf4c-9e41-3dfa37588c9c",
+              "uid": "s:600~t:364",
+              "location": "Liverpool",
+              "name": "Liverpool",
+              "nickname": "Reds",
+              "abbreviation": "LIV",
+              "displayName": "Liverpool",
+              "shortDisplayName": "Liverpool",
+              "color": "d11317",
+              "alternateColor": "FFFFFF",
+              "logos": [
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/soccer/500/364.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "default"
+                  ],
+                  "lastUpdated": "2026-02-18T19:33Z"
+                },
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/364.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "dark"
+                  ],
+                  "lastUpdated": "2026-02-18T19:36Z"
+                },
+                {
+                  "href": "https://a.espncdn.com/guid/a47fbcec-c948-cf4c-9e41-3dfa37588c9c/logos/primary_logo_on_primary_color.png",
+                  "width": 4096,
+                  "height": 4096,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "primary_logo_on_primary_color"
+                  ],
+                  "lastUpdated": "2026-02-18T20:03Z"
+                },
+                {
+                  "href": "https://a.espncdn.com/guid/a47fbcec-c948-cf4c-9e41-3dfa37588c9c/logos/primary_logo_on_secondary_color.png",
+                  "width": 4096,
+                  "height": 4096,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "primary_logo_on_secondary_color"
+                  ],
+                  "lastUpdated": "2026-02-18T20:03Z"
+                }
+              ],
+              "groups": {
+                "name": "2026-27 English Premier League"
+              },
+              "links": [
+                {
+                  "rel": [
+                    "clubhouse",
+                    "desktop",
+                    "team"
+                  ],
+                  "href": "https://www.espn.com/soccer/club/_/id/364/liverpool",
+                  "text": "Clubhouse"
+                }
+              ],
+              "form": "LWDWW"
+            },
+            "score": "1",
+            "linescores": [
+              {
+                "displayValue": "1"
+              },
+              {
+                "displayValue": "0"
+              }
+            ],
+            "record": [
+              {
+                "type": "total",
+                "summary": "6-4-2",
+                "displayValue": "6-4-2"
+              },
+              {
+                "type": "points",
+                "summary": "22",
+                "displayValue": "22"
+              }
+            ],
+            "possession": false
+          }
+        ],
+        "notes": [],
+        "status": {
+          "type": {
+            "id": "28",
+            "name": "STATUS_FULL_TIME",
+            "state": "post",
+            "completed": true,
+            "description": "Full Time",
+            "detail": "FT",
+            "shortDetail": "FT"
+          }
+        },
+        "broadcasts": [
+          {
+            "type": {
+              "id": "1",
+              "shortName": "TV"
+            },
+            "market": {},
+            "media": {
+              "shortName": "USA Net"
+            },
+            "lang": "en",
+            "region": "us",
+            "isNational": false
+          },
+          {
+            "type": {
+              "id": "4",
+              "shortName": "STREAMING"
+            },
+            "market": {},
+            "media": {
+              "shortName": "Universo"
+            },
+            "lang": "en",
+            "region": "us",
+            "isNational": false
+          }
+        ],
+        "details": [
+          {
+            "clock": {
+              "value": 276.0,
+              "displayValue": "5'"
+            },
+            "scoringPlay": true,
+            "team": {
+              "id": "364",
+              "uid": "s:600~t:364",
+              "location": "Liverpool",
+              "name": "Liverpool",
+              "nickname": "Reds",
+              "abbreviation": "LIV",
+              "displayName": "Liverpool"
+            },
+            "participants": [
+              {
+                "athlete": {
+                  "id": "257206",
+                  "displayName": "Dominik Szoboszlai",
+                  "shortName": "D. Szoboszlai",
+                  "links": [
+                    {
+                      "language": "en-US",
+                      "rel": [
+                        "playercard",
+                        "desktop",
+                        "athlete"
+                      ],
+                      "href": "https://www.espn.com/soccer/player/_/id/257206/dominik-szoboszlai",
+                      "text": "Player Card",
+                      "shortText": "Player Card"
+                    }
+                  ]
+                }
+              },
+              {
+                "athlete": {
+                  "id": "303748",
+                  "displayName": "Florian Wirtz",
+                  "shortName": "F. Wirtz",
+                  "links": [
+                    {
+                      "language": "en-US",
+                      "rel": [
+                        "playercard",
+                        "desktop",
+                        "athlete"
+                      ],
+                      "href": "https://www.espn.com/soccer/player/_/id/303748/florian-wirtz",
+                      "text": "Player Card",
+                      "shortText": "Player Card"
+                    }
+                  ]
+                }
+              }
+            ],
+            "addedClock": {
+              "value": 0.0,
+              "displayValue": ""
+            },
+            "redCard": false,
+            "penaltyKick": false,
+            "ownGoal": false
+          },
+          {
+            "clock": {
+              "value": 1461.0,
+              "displayValue": "25'"
+            },
+            "scoringPlay": true,
+            "team": {
+              "id": "368",
+              "uid": "s:600~t:368",
+              "location": "Everton",
+              "name": "Everton",
+              "nickname": "Toffees",
+              "abbreviation": "EVE",
+              "displayName": "Everton"
+            },
+            "participants": [
+              {
+                "athlete": {
+                  "id": "281119",
+                  "displayName": "Jeremie Frimpong",
+                  "shortName": "J. Frimpong",
+                  "links": [
+                    {
+                      "language": "en-US",
+                      "rel": [
+                        "playercard",
+                        "desktop",
+                        "athlete"
+                      ],
+                      "href": "https://www.espn.com/soccer/player/_/id/281119/jeremie-frimpong",
+                      "text": "Player Card",
+                      "shortText": "Player Card"
+                    }
+                  ]
+                }
+              }
+            ],
+            "addedClock": {
+              "value": 0.0,
+              "displayValue": ""
+            },
+            "redCard": false,
+            "penaltyKick": false,
+            "ownGoal": true
+          }
+        ],
+        "groups": {
+          "id": "1",
+          "name": "English Premiership 2001-2002",
+          "abbreviation": "2001-2002"
+        },
+        "isFinal": false,
+        "isThirdPlace": false,
+        "altGameNote": "Premier League",
+        "boxscoreMinutes": false,
+        "shotMapAvailable": true
+      }
+    ],
+    "links": [
+      {
+        "rel": [
+          "summary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/match/_/gameId/401879229/liverpool-everton",
+        "text": "Summary",
+        "shortText": "Summary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "recap",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/report/_/gameId/401879229",
+        "text": "Report",
+        "shortText": "Report",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "commentary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/commentary/_/gameId/401879229",
+        "text": "Commentary",
+        "shortText": "Commentary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "videos",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/video/_/gameId/401879229",
+        "text": "Videos",
+        "shortText": "Videos",
+        "isExternal": false,
+        "isPremium": false
+      }
+    ],
+    "league": {
+      "id": "700",
+      "uid": "s:600~l:700",
+      "name": "English Premier League",
+      "abbreviation": "Premier League",
+      "shortName": "Premier League",
+      "midsizeName": "ENG.1",
+      "slug": "eng.1",
+      "isTournament": false,
+      "links": [
+        {
+          "rel": [
+            "index",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/league/_/name/eng.1",
+          "text": "Index"
+        },
+        {
+          "rel": [
+            "index",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:700",
+          "text": "Index"
+        },
+        {
+          "rel": [
+            "schedule",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/schedule/_/league/eng.1",
+          "text": "Schedule"
+        },
+        {
+          "rel": [
+            "schedule",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:700&section=scores",
+          "text": "Schedule"
+        },
+        {
+          "rel": [
+            "standings",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/table/_/league/eng.1",
+          "text": "Standings"
+        },
+        {
+          "rel": [
+            "standings",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:700&section=standings",
+          "text": "Standings"
+        },
+        {
+          "rel": [
+            "scores",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/scoreboard/_/league/eng.1",
+          "text": "Scores"
+        },
+        {
+          "rel": [
+            "scores",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:700&section=scores",
+          "text": "Scores"
+        },
+        {
+          "rel": [
+            "stats",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/stats/_/league/eng.1",
+          "text": "Stats"
+        },
+        {
+          "rel": [
+            "stats",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:700&section=stats",
+          "text": "Stats"
+        },
+        {
+          "rel": [
+            "teams",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/teams/_/league/eng.1",
+          "text": "Teams"
+        }
+      ],
+      "logos": [
+        {
+          "href": "https://a.espncdn.com/i/leaguelogos/soccer/500/23.png",
+          "rel": [
+            "full",
+            "default"
+          ]
+        },
+        {
+          "href": "https://a.espncdn.com/i/leaguelogos/soccer/500-dark/23.png",
+          "rel": [
+            "full",
+            "dark"
+          ]
+        }
+      ]
+    },
+    "linksv4": [
+      {
+        "rel": [
+          "summary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/match/_/gameId/401879229/liverpool-everton",
+        "text": "Gamecast",
+        "shortText": "Summary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "recap",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/report/_/gameId/401879229",
+        "text": "Recap",
+        "shortText": "Recap",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "teamstats",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/team-stats/_/gameId/401879229",
+        "text": "Team Stats",
+        "shortText": "Team Stats",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "playerstats",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/player-stats/_/gameId/401879229",
+        "text": "Player Stats",
+        "shortText": "Player Stats",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "commentary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/commentary/_/gameId/401879229",
+        "text": "Commentary",
+        "shortText": "Commentary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "videos",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/video/_/gameId/401879229",
+        "text": "Videos",
+        "shortText": "Videos",
+        "isExternal": false,
+        "isPremium": false
+      }
+    ]
+  },
+  "boxscore": {
+    "teams": [
+      {
+        "team": {
+          "id": "368",
+          "uid": "s:600~t:368",
+          "slug": "eng.everton",
+          "location": "Everton",
+          "name": "Everton",
+          "abbreviation": "EVE",
+          "displayName": "Everton",
+          "shortDisplayName": "Everton",
+          "color": "0606fa",
+          "alternateColor": "ffffff",
+          "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/368.png",
+          "uniform": {
+            "type": "home",
+            "color": "0000cc",
+            "alternateColor": "ffffff"
+          }
+        },
+        "statistics": [
+          {
+            "name": "foulsCommitted",
+            "displayValue": "13",
+            "label": "Fouls"
+          },
+          {
+            "name": "yellowCards",
+            "displayValue": "2",
+            "label": "Yellow Cards"
+          },
+          {
+            "name": "redCards",
+            "displayValue": "0",
+            "label": "Red Cards"
+          },
+          {
+            "name": "offsides",
+            "displayValue": "2",
+            "label": "Offsides"
+          },
+          {
+            "name": "wonCorners",
+            "displayValue": "5",
+            "label": "Corner Kicks"
+          },
+          {
+            "name": "saves",
+            "displayValue": "2",
+            "label": "Saves"
+          },
+          {
+            "name": "possessionPct",
+            "displayValue": "36.1",
+            "label": "Possession"
+          },
+          {
+            "name": "totalShots",
+            "displayValue": "14",
+            "label": "SHOTS"
+          },
+          {
+            "name": "shotsOnTarget",
+            "displayValue": "4",
+            "label": "ON GOAL"
+          },
+          {
+            "name": "shotPct",
+            "displayValue": "0.3",
+            "label": "On Target %"
+          },
+          {
+            "name": "penaltyKickGoals",
+            "displayValue": "0",
+            "label": "Penalty Goals"
+          },
+          {
+            "name": "penaltyKickShots",
+            "displayValue": "0",
+            "label": "Penalty Kicks Taken"
+          },
+          {
+            "name": "accuratePasses",
+            "displayValue": "265",
+            "label": "Accurate Passes"
+          },
+          {
+            "name": "totalPasses",
+            "displayValue": "325",
+            "label": "Passes"
+          },
+          {
+            "name": "passPct",
+            "displayValue": "0.8",
+            "label": "Pass Completion %"
+          },
+          {
+            "name": "accurateCrosses",
+            "displayValue": "2",
+            "label": "Accurate Crosses"
+          },
+          {
+            "name": "totalCrosses",
+            "displayValue": "17",
+            "label": "Crosses"
+          },
+          {
+            "name": "crossPct",
+            "displayValue": "0.1",
+            "label": "Cross %"
+          },
+          {
+            "name": "totalLongBalls",
+            "displayValue": "43",
+            "label": "Long Balls"
+          },
+          {
+            "name": "accurateLongBalls",
+            "displayValue": "22",
+            "label": "Accurate Long Balls"
+          },
+          {
+            "name": "longballPct",
+            "displayValue": "0.5",
+            "label": "Long Balls %"
+          },
+          {
+            "name": "blockedShots",
+            "displayValue": "5",
+            "label": "Blocked Shots"
+          },
+          {
+            "name": "effectiveTackles",
+            "displayValue": "10",
+            "label": "Effective Tackles"
+          },
+          {
+            "name": "totalTackles",
+            "displayValue": "23",
+            "label": "Tackles"
+          },
+          {
+            "name": "tacklePct",
+            "displayValue": "0.4",
+            "label": "Tackle %"
+          },
+          {
+            "name": "interceptions",
+            "displayValue": "7",
+            "label": "Interceptions"
+          },
+          {
+            "name": "effectiveClearance",
+            "displayValue": "28",
+            "label": "Effective Clearances"
+          },
+          {
+            "name": "totalClearance",
+            "displayValue": "28",
+            "label": "Clearances"
+          }
+        ],
+        "displayOrder": 1,
+        "homeAway": "home"
+      },
+      {
+        "team": {
+          "id": "364",
+          "uid": "s:600~t:364",
+          "slug": "eng.liverpool",
+          "location": "Liverpool",
+          "name": "Liverpool",
+          "abbreviation": "LIV",
+          "displayName": "Liverpool",
+          "shortDisplayName": "Liverpool",
+          "color": "d11317",
+          "alternateColor": "FFFFFF",
+          "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/364.png",
+          "uniform": {
+            "type": "home",
+            "color": "ff0000"
+          }
+        },
+        "statistics": [
+          {
+            "name": "foulsCommitted",
+            "displayValue": "8",
+            "label": "Fouls"
+          },
+          {
+            "name": "yellowCards",
+            "displayValue": "1",
+            "label": "Yellow Cards"
+          },
+          {
+            "name": "redCards",
+            "displayValue": "0",
+            "label": "Red Cards"
+          },
+          {
+            "name": "offsides",
+            "displayValue": "2",
+            "label": "Offsides"
+          },
+          {
+            "name": "wonCorners",
+            "displayValue": "9",
+            "label": "Corner Kicks"
+          },
+          {
+            "name": "saves",
+            "displayValue": "3",
+            "label": "Saves"
+          },
+          {
+            "name": "possessionPct",
+            "displayValue": "63.9",
+            "label": "Possession"
+          },
+          {
+            "name": "totalShots",
+            "displayValue": "21",
+            "label": "SHOTS"
+          },
+          {
+            "name": "shotsOnTarget",
+            "displayValue": "3",
+            "label": "ON GOAL"
+          },
+          {
+            "name": "shotPct",
+            "displayValue": "0.1",
+            "label": "On Target %"
+          },
+          {
+            "name": "penaltyKickGoals",
+            "displayValue": "0",
+            "label": "Penalty Goals"
+          },
+          {
+            "name": "penaltyKickShots",
+            "displayValue": "0",
+            "label": "Penalty Kicks Taken"
+          },
+          {
+            "name": "accuratePasses",
+            "displayValue": "518",
+            "label": "Accurate Passes"
+          },
+          {
+            "name": "totalPasses",
+            "displayValue": "578",
+            "label": "Passes"
+          },
+          {
+            "name": "passPct",
+            "displayValue": "0.9",
+            "label": "Pass Completion %"
+          },
+          {
+            "name": "accurateCrosses",
+            "displayValue": "8",
+            "label": "Accurate Crosses"
+          },
+          {
+            "name": "totalCrosses",
+            "displayValue": "30",
+            "label": "Crosses"
+          },
+          {
+            "name": "crossPct",
+            "displayValue": "0.3",
+            "label": "Cross %"
+          },
+          {
+            "name": "totalLongBalls",
+            "displayValue": "43",
+            "label": "Long Balls"
+          },
+          {
+            "name": "accurateLongBalls",
+            "displayValue": "24",
+            "label": "Accurate Long Balls"
+          },
+          {
+            "name": "longballPct",
+            "displayValue": "0.6",
+            "label": "Long Balls %"
+          },
+          {
+            "name": "blockedShots",
+            "displayValue": "7",
+            "label": "Blocked Shots"
+          },
+          {
+            "name": "effectiveTackles",
+            "displayValue": "10",
+            "label": "Effective Tackles"
+          },
+          {
+            "name": "totalTackles",
+            "displayValue": "16",
+            "label": "Tackles"
+          },
+          {
+            "name": "tacklePct",
+            "displayValue": "0.6",
+            "label": "Tackle %"
+          },
+          {
+            "name": "interceptions",
+            "displayValue": "10",
+            "label": "Interceptions"
+          },
+          {
+            "name": "effectiveClearance",
+            "displayValue": "28",
+            "label": "Effective Clearances"
+          },
+          {
+            "name": "totalClearance",
+            "displayValue": "28",
+            "label": "Clearances"
+          }
+        ],
+        "displayOrder": 2,
+        "homeAway": "away"
+      }
+    ]
+  },
+  "keyEvents": [
+    {
+      "id": "55860501",
+      "type": {
+        "id": "80",
+        "text": "Kickoff",
+        "type": "kickoff"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 0.0,
+        "displayValue": ""
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T12:01:00Z",
+      "shootout": false
+    },
+    {
+      "id": "55860722",
+      "type": {
+        "id": "70",
+        "text": "Goal",
+        "type": "goal"
+      },
+      "text": "Goal! Everton 0, Liverpool 1. Dominik Szoboszlai (Liverpool) right footed shot from the centre of the box to the bottom left corner. Assisted by Florian Wirtz.",
+      "shortText": "Dominik Szoboszlai Goal",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 276.0,
+        "displayValue": "5'"
+      },
+      "scoringPlay": true,
+      "team": {
+        "id": "364",
+        "displayName": "Liverpool"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "257206",
+            "displayName": "Dominik Szoboszlai"
+          }
+        },
+        {
+          "athlete": {
+            "id": "303748",
+            "displayName": "Florian Wirtz"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T12:05:36Z",
+      "shootout": false,
+      "goalPositionY": 52.1,
+      "fieldPositionX": 84.0,
+      "fieldPositionY": 40.7,
+      "fieldPosition2X": 100.0,
+      "fieldPosition2Y": 52.1
+    },
+    {
+      "id": "55861578",
+      "type": {
+        "id": "97",
+        "text": "Own Goal",
+        "type": "own-goal"
+      },
+      "text": "Own Goal by Jeremie Frimpong, Liverpool. Everton 1, Liverpool 1.",
+      "shortText": "Jeremie Frimpong Own Goal",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 1461.0,
+        "displayValue": "25'"
+      },
+      "scoringPlay": true,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "281119",
+            "displayName": "Jeremie Frimpong"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T12:25:21Z",
+      "shootout": false,
+      "goalPositionY": 53.2,
+      "fieldPositionX": 97.3,
+      "fieldPositionY": 51.4,
+      "fieldPosition2X": 100.0,
+      "fieldPosition2Y": 53.2
+    },
+    {
+      "id": "55862869",
+      "type": {
+        "id": "81",
+        "text": "Halftime",
+        "type": "halftime"
+      },
+      "text": "First Half ends, Everton 1, Liverpool 1.",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 2700.0,
+        "displayValue": "45'+2'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T12:47:02Z",
+      "shootout": false
+    },
+    {
+      "id": "55863464",
+      "type": {
+        "id": "82",
+        "text": "Start 2nd Half",
+        "type": "start-2nd-half"
+      },
+      "text": "Second Half begins Everton 1, Liverpool 1.",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 2700.0,
+        "displayValue": "45'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:03:16Z",
+      "shootout": false
+    },
+    {
+      "id": "55864378",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Liverpool. Trey Nyoni replaces Rio Ngumoha.",
+      "shortText": "Trey Nyoni Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3484.0,
+        "displayValue": "59'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "364",
+        "displayName": "Liverpool"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "356075",
+            "displayName": "Trey Nyoni"
+          }
+        },
+        {
+          "athlete": {
+            "id": "379588",
+            "displayName": "Rio Ngumoha"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:16:21Z",
+      "shootout": false
+    },
+    {
+      "id": "55864960",
+      "type": {
+        "id": "94",
+        "text": "Yellow Card",
+        "type": "yellow-card"
+      },
+      "text": "Jack Grealish (Everton) is shown the yellow card for a bad foul.",
+      "shortText": "Jack Grealish Yellow Card",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4143.0,
+        "displayValue": "70'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "172850",
+            "displayName": "Jack Grealish"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:27:19Z",
+      "shootout": false
+    },
+    {
+      "id": "55865130",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Everton. Harrison Armstrong replaces Hayden Hackney.",
+      "shortText": "Harrison Armstrong Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4378.0,
+        "displayValue": "73'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "378458",
+            "displayName": "Harrison Armstrong"
+          }
+        },
+        {
+          "athlete": {
+            "id": "282978",
+            "displayName": "Hayden Hackney"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:31:15Z",
+      "shootout": false
+    },
+    {
+      "id": "55865131",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Everton. Tyrique George replaces Tyler Dibling.",
+      "shortText": "Tyrique George Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4384.0,
+        "displayValue": "74'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "368864",
+            "displayName": "Tyrique George"
+          }
+        },
+        {
+          "athlete": {
+            "id": "340640",
+            "displayName": "Tyler Dibling"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:31:21Z",
+      "shootout": false
+    },
+    {
+      "id": "55865132",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Liverpool. Víctor Muñoz replaces Jeremie Frimpong.",
+      "shortText": "Víctor Muñoz Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4395.0,
+        "displayValue": "74'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "364",
+        "displayName": "Liverpool"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "397545",
+            "displayName": "Víctor Muñoz"
+          }
+        },
+        {
+          "athlete": {
+            "id": "281119",
+            "displayName": "Jeremie Frimpong"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:31:32Z",
+      "shootout": false
+    },
+    {
+      "id": "55865133",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Liverpool. Ronald Araujo replaces Bradley Barcola.",
+      "shortText": "Ronald Araujo Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4407.0,
+        "displayValue": "74'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "364",
+        "displayName": "Liverpool"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "270821",
+            "displayName": "Ronald Araujo"
+          }
+        },
+        {
+          "athlete": {
+            "id": "328238",
+            "displayName": "Bradley Barcola"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:31:44Z",
+      "shootout": false
+    },
+    {
+      "id": "55865434",
+      "type": {
+        "id": "94",
+        "text": "Yellow Card",
+        "type": "yellow-card"
+      },
+      "text": "Vitalii Mykolenko (Everton) is shown the yellow card for a bad foul.",
+      "shortText": "Vitaliy Mykolenko Yellow Card",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4651.0,
+        "displayValue": "78'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "262594",
+            "displayName": "Vitaliy Mykolenko"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:35:48Z",
+      "shootout": false
+    },
+    {
+      "id": "55866144",
+      "type": {
+        "id": "94",
+        "text": "Yellow Card",
+        "type": "yellow-card"
+      },
+      "text": "Trey Nyoni (Liverpool) is shown the yellow card for a bad foul.",
+      "shortText": "Trey Nyoni Yellow Card",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5251.0,
+        "displayValue": "88'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "364",
+        "displayName": "Liverpool"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "356075",
+            "displayName": "Trey Nyoni"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:45:47Z",
+      "shootout": false
+    },
+    {
+      "id": "55866149",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Everton. Charly Alcaraz replaces Kiernan Dewsbury-Hall.",
+      "shortText": "Charly Alcaraz Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5314.0,
+        "displayValue": "89'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "302162",
+            "displayName": "Charly Alcaraz"
+          }
+        },
+        {
+          "athlete": {
+            "id": "252389",
+            "displayName": "Kiernan Dewsbury-Hall"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:46:51Z",
+      "shootout": false
+    },
+    {
+      "id": "55866278",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Everton. Brennan Johnson replaces Jack Grealish.",
+      "shortText": "Brennan Johnson Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5320.0,
+        "displayValue": "89'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "291307",
+            "displayName": "Brennan Johnson"
+          }
+        },
+        {
+          "athlete": {
+            "id": "172850",
+            "displayName": "Jack Grealish"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:46:57Z",
+      "shootout": false
+    },
+    {
+      "id": "55866279",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Liverpool. Lewis Koumas replaces Florian Wirtz.",
+      "shortText": "Lewis Koumas Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5328.0,
+        "displayValue": "89'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "364",
+        "displayName": "Liverpool"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "350661",
+            "displayName": "Lewis Koumas"
+          }
+        },
+        {
+          "athlete": {
+            "id": "303748",
+            "displayName": "Florian Wirtz"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:47:05Z",
+      "shootout": false
+    },
+    {
+      "id": "55866453",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Everton. Merlin Röhl replaces Thierno Barry.",
+      "shortText": "Merlin Röhl Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5400.0,
+        "displayValue": "90'+3'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "368",
+        "displayName": "Everton"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "311963",
+            "displayName": "Merlin Röhl"
+          }
+        },
+        {
+          "athlete": {
+            "id": "301166",
+            "displayName": "Thierno Barry"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:50:47Z",
+      "shootout": false
+    },
+    {
+      "id": "55866468",
+      "type": {
+        "id": "83",
+        "text": "End Regular Time",
+        "type": "end-regular-time"
+      },
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5400.0,
+        "displayValue": "90'+4'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-11-29T13:51:51Z",
+      "shootout": false
+    }
+  ],
+  "leaders": [
+    {
+      "team": {
+        "id": "368",
+        "uid": "s:600~t:368",
+        "displayName": "Everton",
+        "abbreviation": "EVE",
+        "links": [
+          {
+            "href": "https://www.espn.com/soccer/club/_/id/368/everton",
+            "text": "Clubhouse"
+          },
+          {
+            "href": "https://www.espn.com/soccer/team/fixtures/_/id/368/everton",
+            "text": "Fixtures"
+          }
+        ],
+        "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/368.png",
+        "logos": [
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/soccer/500/368.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "default"
+            ],
+            "lastUpdated": "2024-01-04T17:49Z"
+          },
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/368.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "dark"
+            ],
+            "lastUpdated": "2024-01-04T17:52Z"
+          }
+        ]
+      },
+      "leaders": [
+        {
+          "name": "totalShots",
+          "displayName": "Total Shots",
+          "leaders": [
+            {
+              "displayValue": "3",
+              "athlete": {
+                "id": "276220",
+                "uid": "s:600~a:276220",
+                "guid": "a182aa4e-8fcf-1a5e-36cf-36681cb022a3",
+                "lastName": "Garner",
+                "fullName": "James Garner",
+                "displayName": "James Garner",
+                "shortName": "J. Garner",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/276220/james-garner",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "37",
+                "position": {
+                  "name": "Midfielder",
+                  "displayName": "Midfielder",
+                  "abbreviation": "M"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/276220/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/276220/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "totalShots",
+                  "displayName": "Shots",
+                  "shortDisplayName": "SHOT",
+                  "description": "The number of shots attempted.",
+                  "abbreviation": "SHOT",
+                  "value": 3.0,
+                  "displayValue": "3"
+                },
+                {
+                  "name": "shotsOnTarget",
+                  "displayName": "Shots On Goal",
+                  "shortDisplayName": "SOG",
+                  "description": "The number of shots that are on goal.",
+                  "abbreviation": "SOG",
+                  "value": 1.0,
+                  "displayValue": "1"
+                },
+                {
+                  "name": "expectedGoals",
+                  "displayName": "Expected Goals",
+                  "shortDisplayName": "xG",
+                  "description": "Total expected goals",
+                  "abbreviation": "xG",
+                  "value": 0.102,
+                  "displayValue": "0.10"
+                }
+              ],
+              "mainStat": {
+                "value": "3",
+                "label": "SHOT"
+              },
+              "summary": "1 SOG, 0.10 xG"
+            }
+          ]
+        },
+        {
+          "name": "accuratePasses",
+          "displayName": "Accurate Passes",
+          "leaders": [
+            {
+              "displayValue": "38",
+              "athlete": {
+                "id": "282978",
+                "uid": "s:600~a:282978",
+                "guid": "11909c70-7f23-e01c-879d-cc56abcfd587",
+                "lastName": "Hackney",
+                "fullName": "Hayden Hackney",
+                "displayName": "Hayden Hackney",
+                "shortName": "H. Hackney",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/282978/hayden-hackney",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "30",
+                "position": {
+                  "name": "Midfielder",
+                  "displayName": "Midfielder",
+                  "abbreviation": "M"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/282978/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/282978/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "accuratePasses",
+                  "displayName": "Accurate Passes",
+                  "shortDisplayName": "ACPASS",
+                  "description": "The number of passes completed.",
+                  "abbreviation": "AC.PASS",
+                  "value": 38.0,
+                  "displayValue": "38"
+                },
+                {
+                  "name": "totalPasses",
+                  "displayName": "Passes",
+                  "shortDisplayName": "PASS",
+                  "description": "The number of passes attempted.",
+                  "abbreviation": "PASS",
+                  "value": 39.0,
+                  "displayValue": "39"
+                },
+                {
+                  "name": "bigChanceCreated",
+                  "displayName": "Big Chances Created",
+                  "shortDisplayName": "BCC",
+                  "description": "A pass which led to a clear-cut scoring opportunity, such as a one-on-one situation or a shot from just a few yards out",
+                  "abbreviation": "BCC",
+                  "value": 0.0,
+                  "displayValue": "0"
+                }
+              ],
+              "mainStat": {
+                "value": "38",
+                "label": "ACPASS"
+              },
+              "summary": "39 PASS, 0 BCC"
+            }
+          ]
+        },
+        {
+          "name": "defensiveInterventions",
+          "displayName": "Defensive Interventions",
+          "leaders": [
+            {
+              "displayValue": "12",
+              "athlete": {
+                "id": "286965",
+                "uid": "s:600~a:286965",
+                "guid": "d12a9319-c6b3-be62-fae8-033b463d47fc",
+                "lastName": "Branthwaite",
+                "fullName": "Jarrad Branthwaite",
+                "displayName": "Jarrad Branthwaite",
+                "shortName": "J. Branthwaite",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/286965/jarrad-branthwaite",
+                    "text": "Player Card"
+                  }
+                ],
+                "headshot": {
+                  "href": "https://a.espncdn.com/i/headshots/soccer/players/full/286965.png",
+                  "alt": "Jarrad Branthwaite"
+                },
+                "jersey": "4",
+                "position": {
+                  "name": "Defender",
+                  "displayName": "Defender",
+                  "abbreviation": "D"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/286965/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/286965/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "defensiveInterventions",
+                  "displayName": "Defensive Interventions",
+                  "shortDisplayName": "DINT",
+                  "description": "The sum of ball recoveries, won tackles, effective clearances, outfielder blocks, blocked crosses, and defensive third duels won.",
+                  "abbreviation": "DINT",
+                  "value": 12.0,
+                  "displayValue": "12"
+                },
+                {
+                  "name": "effectiveTackles",
+                  "displayName": "Tackles Won",
+                  "shortDisplayName": "TKL",
+                  "description": "The number of tackles where the player wins the ball.",
+                  "abbreviation": "TKL",
+                  "value": 1.0,
+                  "displayValue": "1"
+                },
+                {
+                  "name": "duelsWon",
+                  "displayName": "Duels Won",
+                  "shortDisplayName": "DUELW",
+                  "description": "Total number of duels for possession of the ball where possession was won (aerial won + ground duels won)",
+                  "abbreviation": "DUELW",
+                  "value": 2.0,
+                  "displayValue": "2"
+                }
+              ],
+              "mainStat": {
+                "value": "12",
+                "label": "DINT"
+              },
+              "summary": "1 TKL, 2 DUELW"
+            }
+          ]
+        },
+        {
+          "name": "saves",
+          "displayName": "Saves",
+          "leaders": [
+            {
+              "displayValue": "2",
+              "athlete": {
+                "id": "159443",
+                "uid": "s:600~a:159443",
+                "guid": "2f35ae2e-81ad-5bae-f4f3-11a1b8e6a184",
+                "lastName": "Pickford",
+                "fullName": "Jordan Pickford",
+                "displayName": "Jordan Pickford",
+                "shortName": "J. Pickford",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/159443/jordan-pickford",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "1",
+                "position": {
+                  "name": "Goalkeeper",
+                  "displayName": "Goalkeeper",
+                  "abbreviation": "G"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/159443/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/159443/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "saves",
+                  "displayName": "Saves",
+                  "shortDisplayName": "SV",
+                  "description": "The number of times a goalkeeper makes a save.",
+                  "abbreviation": "SV",
+                  "value": 2.0,
+                  "displayValue": "2"
+                },
+                {
+                  "name": "shotsOnGoalAgainst",
+                  "displayName": "Shots On Goal Against",
+                  "shortDisplayName": "SOGA",
+                  "description": "The number of shots on goal the opposing team has had against this team",
+                  "abbreviation": "SOGA",
+                  "value": 3.0,
+                  "displayValue": "3"
+                },
+                {
+                  "name": "expectedGoalsConceded",
+                  "displayName": "Expected Goals Conceded",
+                  "shortDisplayName": "xGC",
+                  "description": "Total Expected Goals Against",
+                  "abbreviation": "xGC",
+                  "value": 1.493,
+                  "displayValue": "1.49"
+                }
+              ],
+              "mainStat": {
+                "value": "2",
+                "label": "SV"
+              },
+              "summary": "3 SOGA, 1.49 xGC"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "team": {
+        "id": "364",
+        "uid": "s:600~t:364",
+        "displayName": "Liverpool",
+        "abbreviation": "LIV",
+        "links": [
+          {
+            "href": "https://www.espn.com/soccer/club/_/id/364/liverpool",
+            "text": "Clubhouse"
+          },
+          {
+            "href": "https://www.espn.com/soccer/team/fixtures/_/id/364/liverpool",
+            "text": "Fixtures"
+          }
+        ],
+        "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/364.png",
+        "logos": [
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/soccer/500/364.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "default"
+            ],
+            "lastUpdated": "2026-02-18T19:33Z"
+          },
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/soccer/500-dark/364.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "dark"
+            ],
+            "lastUpdated": "2026-02-18T19:36Z"
+          }
+        ]
+      },
+      "leaders": [
+        {
+          "name": "totalShots",
+          "displayName": "Total Shots",
+          "leaders": [
+            {
+              "displayValue": "4",
+              "athlete": {
+                "id": "249299",
+                "uid": "s:600~a:249299",
+                "guid": "7e22516b-6c44-1ecd-b8a0-c34530c8e242",
+                "lastName": "Mac Allister",
+                "fullName": "Alexis Mac Allister",
+                "displayName": "Alexis Mac Allister",
+                "shortName": "A. Mac Allister",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/249299/alexis-mac-allister",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "10",
+                "position": {
+                  "name": "Midfielder",
+                  "displayName": "Midfielder",
+                  "abbreviation": "M"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/249299/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/249299/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "totalShots",
+                  "displayName": "Shots",
+                  "shortDisplayName": "SHOT",
+                  "description": "The number of shots attempted.",
+                  "abbreviation": "SHOT",
+                  "value": 4.0,
+                  "displayValue": "4"
+                },
+                {
+                  "name": "shotsOnTarget",
+                  "displayName": "Shots On Goal",
+                  "shortDisplayName": "SOG",
+                  "description": "The number of shots that are on goal.",
+                  "abbreviation": "SOG",
+                  "value": 0.0,
+                  "displayValue": "0"
+                },
+                {
+                  "name": "expectedGoals",
+                  "displayName": "Expected Goals",
+                  "shortDisplayName": "xG",
+                  "description": "Total expected goals",
+                  "abbreviation": "xG",
+                  "value": 0.212,
+                  "displayValue": "0.21"
+                }
+              ],
+              "mainStat": {
+                "value": "4",
+                "label": "SHOT"
+              },
+              "summary": "0 SOG, 0.21 xG"
+            }
+          ],
+          "advantage": true
+        },
+        {
+          "name": "accuratePasses",
+          "displayName": "Accurate Passes",
+          "leaders": [
+            {
+              "displayValue": "72",
+              "athlete": {
+                "id": "303748",
+                "uid": "s:600~a:303748",
+                "guid": "6fb5c533-f861-37b8-8315-0d57da82124f",
+                "lastName": "Wirtz",
+                "fullName": "Florian Wirtz",
+                "displayName": "Florian Wirtz",
+                "shortName": "F. Wirtz",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/303748/florian-wirtz",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "7",
+                "position": {
+                  "name": "Midfielder",
+                  "displayName": "Midfielder",
+                  "abbreviation": "M"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/303748/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/303748/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "accuratePasses",
+                  "displayName": "Accurate Passes",
+                  "shortDisplayName": "ACPASS",
+                  "description": "The number of passes completed.",
+                  "abbreviation": "AC.PASS",
+                  "value": 72.0,
+                  "displayValue": "72"
+                },
+                {
+                  "name": "totalPasses",
+                  "displayName": "Passes",
+                  "shortDisplayName": "PASS",
+                  "description": "The number of passes attempted.",
+                  "abbreviation": "PASS",
+                  "value": 78.0,
+                  "displayValue": "78"
+                },
+                {
+                  "name": "bigChanceCreated",
+                  "displayName": "Big Chances Created",
+                  "shortDisplayName": "BCC",
+                  "description": "A pass which led to a clear-cut scoring opportunity, such as a one-on-one situation or a shot from just a few yards out",
+                  "abbreviation": "BCC",
+                  "value": 0.0,
+                  "displayValue": "0"
+                }
+              ],
+              "mainStat": {
+                "value": "72",
+                "label": "ACPASS"
+              },
+              "summary": "78 PASS, 0 BCC"
+            }
+          ],
+          "advantage": true
+        },
+        {
+          "name": "defensiveInterventions",
+          "displayName": "Defensive Interventions",
+          "leaders": [
+            {
+              "displayValue": "13",
+              "athlete": {
+                "id": "157892",
+                "uid": "s:600~a:157892",
+                "guid": "c350cf83-87c2-aedd-b25b-7e9f3f3fa4dd",
+                "lastName": "van Dijk",
+                "fullName": "Virgil van Dijk",
+                "displayName": "Virgil van Dijk",
+                "shortName": "V. van Dijk",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/157892/virgil-van-dijk",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "4",
+                "position": {
+                  "name": "Defender",
+                  "displayName": "Defender",
+                  "abbreviation": "D"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/157892/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/157892/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "defensiveInterventions",
+                  "displayName": "Defensive Interventions",
+                  "shortDisplayName": "DINT",
+                  "description": "The sum of ball recoveries, won tackles, effective clearances, outfielder blocks, blocked crosses, and defensive third duels won.",
+                  "abbreviation": "DINT",
+                  "value": 13.0,
+                  "displayValue": "13"
+                },
+                {
+                  "name": "effectiveTackles",
+                  "displayName": "Tackles Won",
+                  "shortDisplayName": "TKL",
+                  "description": "The number of tackles where the player wins the ball.",
+                  "abbreviation": "TKL",
+                  "value": 0.0,
+                  "displayValue": "0"
+                },
+                {
+                  "name": "duelsWon",
+                  "displayName": "Duels Won",
+                  "shortDisplayName": "DUELW",
+                  "description": "Total number of duels for possession of the ball where possession was won (aerial won + ground duels won)",
+                  "abbreviation": "DUELW",
+                  "value": 5.0,
+                  "displayValue": "5"
+                }
+              ],
+              "mainStat": {
+                "value": "13",
+                "label": "DINT"
+              },
+              "summary": "0 TKL, 5 DUELW"
+            }
+          ],
+          "advantage": true
+        },
+        {
+          "name": "saves",
+          "displayName": "Saves",
+          "leaders": [
+            {
+              "displayValue": "3",
+              "athlete": {
+                "id": "196876",
+                "uid": "s:600~a:196876",
+                "guid": "9d210b21-9daf-b76a-0d85-235471ad36a0",
+                "lastName": "Becker",
+                "fullName": "Alisson Becker",
+                "displayName": "Alisson Becker",
+                "shortName": "A. Becker",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/196876/alisson-becker",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "1",
+                "position": {
+                  "name": "Goalkeeper",
+                  "displayName": "Goalkeeper",
+                  "abbreviation": "G"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/196876/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/eng.1/events/401879229/athletes/196876/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "saves",
+                  "displayName": "Saves",
+                  "shortDisplayName": "SV",
+                  "description": "The number of times a goalkeeper makes a save.",
+                  "abbreviation": "SV",
+                  "value": 3.0,
+                  "displayValue": "3"
+                },
+                {
+                  "name": "shotsOnGoalAgainst",
+                  "displayName": "Shots On Goal Against",
+                  "shortDisplayName": "SOGA",
+                  "description": "The number of shots on goal the opposing team has had against this team",
+                  "abbreviation": "SOGA",
+                  "value": 4.0,
+                  "displayValue": "4"
+                },
+                {
+                  "name": "expectedGoalsConceded",
+                  "displayName": "Expected Goals Conceded",
+                  "shortDisplayName": "xGC",
+                  "description": "Total Expected Goals Against",
+                  "abbreviation": "xGC",
+                  "value": 0.71,
+                  "displayValue": "0.71"
+                }
+              ],
+              "mainStat": {
+                "value": "3",
+                "label": "SV"
+              },
+              "summary": "4 SOGA, 0.71 xGC"
+            }
+          ],
+          "advantage": true
+        }
+      ]
+    }
+  ]
+}

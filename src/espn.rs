@@ -842,22 +842,89 @@ pub async fn fetch_standings(
 pub struct RawSummary {
     #[serde(default)]
     boxscore: RawBox,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::http::de_null_default")]
     leaders: Vec<RawTeamLeaders>,
     #[serde(default)]
     header: RawHeader,
     #[serde(default, rename = "scoringPlays")]
     scoring_plays: Vec<RawPlay>,
+    #[serde(default)]
+    drives: RawDrives,
+    #[serde(
+        default,
+        rename = "keyEvents",
+        deserialize_with = "crate::http::de_null_default"
+    )]
+    key_events: Vec<RawKeyEvent>,
+}
+/// One soccer key event: a goal, card, substitution or a match marker such as
+/// kickoff or halftime.
+#[derive(Deserialize, Default)]
+struct RawKeyEvent {
+    #[serde(default, rename = "type")]
+    kind: RawDrivePlayType,
+    #[serde(default)]
+    clock: RawClock,
+    #[serde(default)]
+    team: RawTeamRef,
+    #[serde(default, deserialize_with = "crate::http::de_null_default")]
+    participants: Vec<RawParticipant>,
+}
+#[derive(Deserialize, Default)]
+struct RawParticipant {
+    #[serde(default)]
+    athlete: RawAthlete,
+}
+#[derive(Deserialize, Default)]
+struct RawDrives {
+    #[serde(default)]
+    previous: Vec<RawDrive>,
+    #[serde(default)]
+    current: Option<RawDrive>,
+}
+#[derive(Deserialize, Default)]
+struct RawDrive {
+    #[serde(default)]
+    plays: Vec<RawDrivePlay>,
+}
+#[derive(Deserialize, Default)]
+struct RawDrivePlay {
+    #[serde(default)]
+    id: String,
+    #[serde(default, rename = "type")]
+    kind: RawDrivePlayType,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    period: RawPeriodNum,
+    #[serde(default)]
+    clock: RawClock,
+    #[serde(default)]
+    end: RawDriveEnd,
+    #[serde(default, rename = "scoringPlay")]
+    scoring_play: bool,
+}
+#[derive(Deserialize, Default)]
+struct RawDrivePlayType {
+    #[serde(default)]
+    text: String,
+}
+#[derive(Deserialize, Default)]
+struct RawDriveEnd {
+    #[serde(default)]
+    team: RawTeamRef,
 }
 #[derive(Deserialize, Default)]
 struct RawBox {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::http::de_null_default")]
     teams: Vec<RawBoxTeam>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::http::de_null_default")]
     players: Vec<RawBoxPlayers>,
 }
 #[derive(Deserialize, Default)]
 struct RawTeamRef {
+    #[serde(default)]
+    id: String,
     #[serde(default)]
     abbreviation: String,
 }
@@ -933,6 +1000,18 @@ struct RawHeader {
 struct RawCompetition {
     #[serde(default)]
     competitors: Vec<RawCompetitor>,
+    #[serde(default)]
+    status: RawCompStatus,
+}
+#[derive(Deserialize, Default)]
+struct RawCompStatus {
+    #[serde(default, rename = "type")]
+    kind: RawCompStatusType,
+}
+#[derive(Deserialize, Default)]
+struct RawCompStatusType {
+    #[serde(default)]
+    completed: bool,
 }
 #[derive(Deserialize, Default)]
 struct RawCompetitor {
@@ -954,6 +1033,8 @@ struct RawLineValue {
 }
 #[derive(Deserialize, Default)]
 struct RawPlay {
+    #[serde(default)]
+    id: String,
     #[serde(default)]
     period: RawPeriodNum,
     #[serde(default)]
@@ -1005,11 +1086,109 @@ pub async fn fetch_box_score(
         .await
 }
 
+/// Whether ESPN marks the event completed. A summary that has no status
+/// reads as not final.
+#[must_use]
+pub fn summary_is_final(s: &RawSummary) -> bool {
+    s.header
+        .competitions
+        .first()
+        .is_some_and(|c| c.status.kind.completed)
+}
+
+/// Sort key for a play: ESPN ids are the event id followed by a rising
+/// sequence number. An id that does not parse sorts last.
+fn play_order(id: &str) -> i64 {
+    id.parse().unwrap_or(i64::MAX)
+}
+
+/// The words that open a scoring row, from ESPN's play-type abbreviation, so
+/// the row says what kind of play it was. An abbreviation not listed gets no
+/// prefix rather than a wrong one.
+fn scoring_prefix(abbreviation: &str) -> &'static str {
+    match abbreviation {
+        "TD" => "Touchdown: ",
+        "FG" => "Field goal: ",
+        "SF" => "Safety: ",
+        _ => "",
+    }
+}
+
+/// The row prefix for a drive play that turned the ball over, if it did.
+fn turnover_label(p: &RawDrivePlay) -> Option<&'static str> {
+    if p.scoring_play {
+        return None;
+    }
+    let t = p.kind.text.as_str();
+    if t == "Pass Interception Return" {
+        Some("Interception")
+    } else if (t.starts_with("Fumble Recovery") && t.contains("Opponent"))
+        || t == "Sack Opp Fumble Recovery"
+    {
+        Some("Fumble")
+    } else if t.starts_with("Muffed Punt Recovery") && t.contains("Opponent") {
+        Some("Muffed punt")
+    } else if t.contains("Opponent") {
+        Some("Turnover")
+    } else {
+        None
+    }
+}
+
+/// The timeline row for a soccer key event, or `None` for the markers
+/// (kickoff, halftime, delays, shootout start) that are not goals, cards or
+/// substitutions.
+fn soccer_event(e: &RawKeyEvent, abbr_of: &dyn Fn(&str) -> String) -> Option<ScoreEvent> {
+    let t = e.kind.text.as_str();
+    let name = |i: usize| {
+        e.participants
+            .get(i)
+            .map_or("", |p| p.athlete.display_name.as_str())
+    };
+    let (kind, description) = if t == "Own Goal" {
+        ("goal", format!("Own goal: {}", name(0)))
+    } else if t == "Goal" || t.starts_with("Goal - ") || t == "Penalty - Scored" {
+        let mut d = format!("Goal: {}", name(0));
+        if !name(1).is_empty() {
+            d.push_str(", assist ");
+            d.push_str(name(1));
+        }
+        ("goal", d)
+    } else if t.contains("Card") {
+        (
+            "card",
+            format!("{}: {}", t.replace("Card", "card"), name(0)),
+        )
+    } else if t == "Substitution" {
+        (
+            "sub",
+            format!("Substitution: {} replaces {}", name(0), name(1)),
+        )
+    } else {
+        return None;
+    };
+    Some(ScoreEvent {
+        segment: String::new(),
+        clock: e.clock.display_value.clone(),
+        team: abbr_of(&e.team.id),
+        kind: kind.to_string(),
+        description,
+    })
+}
+
+/// The soccer competition named `name` (as in `EspnLeague::name`), if the
+/// site has box scores for it.
+#[must_use]
+pub fn soccer_league(name: &str) -> Option<&'static EspnLeague> {
+    [&EPL, &WORLD_CUP].into_iter().find(|lg| lg.name == name)
+}
+
 #[must_use]
 // A flat procedure: long because it has many steps, not because it nests.
 // A reviewer is the right check on that, not a line count.
 #[allow(clippy::too_many_lines)]
-pub fn to_box_score(s: &RawSummary) -> BoxScore {
+pub fn to_box_score(s: &RawSummary, lg: &EspnLeague) -> BoxScore {
+    let soccer = lg.espn_sport == "soccer";
     // Away/home from the header competitors.
     let comp = s.header.competitions.first();
     let away = comp.and_then(|c| c.competitors.iter().find(|t| t.home_away == "away"));
@@ -1020,7 +1199,11 @@ pub fn to_box_score(s: &RawSummary) -> BoxScore {
             let n = a.linescores.len().max(h.linescores.len());
             let segments: Vec<String> = (0..n)
                 .map(|i| {
-                    if i < 4 {
+                    if soccer {
+                        ["1H", "2H", "ET1", "ET2", "PK"]
+                            .get(i)
+                            .map_or(String::new(), |s| (*s).to_string())
+                    } else if i < 4 {
                         (i + 1).to_string()
                     } else {
                         "OT".to_string()
@@ -1057,6 +1240,7 @@ pub fn to_box_score(s: &RawSummary) -> BoxScore {
                     home: h.score.clone(),
                     away_share: None,
                 }],
+                regulation: 0,
             })
         }
         _ => None,
@@ -1132,18 +1316,27 @@ pub fn to_box_score(s: &RawSummary) -> BoxScore {
         })
         .collect();
 
-    // Timeline: scoring plays.
-    let timeline = s
-        .scoring_plays
-        .iter()
-        .map(|p| ScoreEvent {
-            segment: format!("Q{}", p.period.number),
-            clock: p.clock.display_value.clone(),
-            team: p.team.abbreviation.clone(),
-            kind: p.kind.abbreviation.to_lowercase(),
-            description: p.text.clone(),
-        })
-        .collect();
+    let abbr_of = |team_id: &str| {
+        s.header
+            .competitions
+            .first()
+            .into_iter()
+            .flat_map(|c| &c.competitors)
+            .find(|c| c.team.id == team_id)
+            .map_or_default(|c| c.team.abbreviation.clone())
+    };
+
+    let timeline = if soccer {
+        // Soccer's key events already come in match order.
+        s.key_events
+            .iter()
+            .filter_map(|e| soccer_event(e, &abbr_of))
+            .collect()
+    } else if *lg == NFL {
+        nfl_timeline(s, abbr_of)
+    } else {
+        Vec::new()
+    };
 
     BoxScore {
         line,
@@ -1153,7 +1346,52 @@ pub fn to_box_score(s: &RawSummary) -> BoxScore {
         timeline,
         games: Vec::new(),
         unavailable: false,
+        pending: false,
     }
+}
+
+/// ESPN play ids end in a rising sequence number, so sorting on the id
+/// interleaves scoring plays and turnovers in game order.
+fn nfl_timeline(s: &RawSummary, abbr_of: impl Fn(&str) -> String) -> Vec<ScoreEvent> {
+    let mut events: Vec<(i64, ScoreEvent)> = s
+        .scoring_plays
+        .iter()
+        .map(|p| {
+            (
+                play_order(&p.id),
+                ScoreEvent {
+                    segment: format!("Q{}", p.period.number),
+                    clock: p.clock.display_value.clone(),
+                    team: p.team.abbreviation.clone(),
+                    kind: p.kind.abbreviation.to_lowercase(),
+                    description: format!("{}{}", scoring_prefix(&p.kind.abbreviation), p.text),
+                },
+            )
+        })
+        .collect();
+    for p in s
+        .drives
+        .previous
+        .iter()
+        .chain(&s.drives.current)
+        .flat_map(|d| &d.plays)
+    {
+        let Some(label) = turnover_label(p) else {
+            continue;
+        };
+        events.push((
+            play_order(&p.id),
+            ScoreEvent {
+                segment: format!("Q{}", p.period.number),
+                clock: p.clock.display_value.clone(),
+                team: abbr_of(&p.end.team.id),
+                kind: "turnover".to_string(),
+                description: format!("{label}: {}", p.text),
+            },
+        ));
+    }
+    events.sort_by_key(|(order, _)| *order);
+    events.into_iter().map(|(_, e)| e).collect()
 }
 
 // ---- Playoff brackets -------------------------------------------------------
@@ -1983,6 +2221,119 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nba_has_no_play_timeline_even_if_espn_sends_scoring_plays() {
+        let summary: RawSummary =
+            serde_json::from_str(include_str!("testdata/espn_nfl_summary_401772988.json")).unwrap();
+        assert!(!summary.scoring_plays.is_empty());
+        assert_eq!(to_box_score(&summary, &NBA).timeline, []);
+    }
+
+    #[test]
+    fn nfl_timeline_merges_turnovers_without_duplicating_a_pick_six() {
+        let s: RawSummary =
+            serde_json::from_str(include_str!("testdata/espn_nfl_summary_401772988.json")).unwrap();
+        let out = to_box_score(&s, &NFL);
+        assert_eq!(out.timeline.len(), 11, "9 scoring plays and 2 turnovers");
+        let to: Vec<_> = out
+            .timeline
+            .iter()
+            .filter(|e| e.kind == "turnover")
+            .collect();
+        assert_eq!(to.len(), 2, "the pick-six is a scoring play only");
+        let sack = out
+            .timeline
+            .iter()
+            .find(|e| e.description.starts_with("Fumble: "))
+            .expect("the sack fumble is listed");
+        assert_eq!(
+            (
+                sack.segment.as_str(),
+                sack.clock.as_str(),
+                sack.team.as_str()
+            ),
+            ("Q3", "0:16", "SEA")
+        );
+        let i = out
+            .timeline
+            .iter()
+            .position(|e| e.description.starts_with("Interception: "))
+            .unwrap();
+        assert_eq!(
+            i, 7,
+            "after the 12:27 Q4 touchdown, before the 5:35 field goal"
+        );
+        let e = &out.timeline[i];
+        assert_eq!(
+            (e.segment.as_str(), e.clock.as_str(), e.team.as_str()),
+            ("Q4", "8:49", "SEA")
+        );
+        assert!(
+            e.description
+                .starts_with("Interception: (No Huddle, Shotgun) D.Maye pass deep middle")
+        );
+    }
+
+    #[test]
+    fn nfl_scoring_rows_say_what_kind_of_play_they_are() {
+        let s: RawSummary =
+            serde_json::from_str(include_str!("testdata/espn_nfl_summary_401772988.json")).unwrap();
+        let out = to_box_score(&s, &NFL);
+        let d = |kind: &str| -> Vec<&str> {
+            out.timeline
+                .iter()
+                .filter(|e| e.kind == kind)
+                .map(|e| e.description.as_str())
+                .collect()
+        };
+        assert!(
+            d("fg")
+                .iter()
+                .all(|t| t.starts_with("Field goal: Jason Myers"))
+        );
+        assert_eq!(d("fg").len(), 5);
+        assert!(d("td").iter().all(|t| t.starts_with("Touchdown: ")));
+        assert_eq!(d("td").len(), 4);
+        assert_eq!(scoring_prefix("SF"), "Safety: ");
+        assert_eq!(scoring_prefix("XX"), "");
+    }
+
+    fn drive_play(kind: &str, scoring: bool) -> RawDrivePlay {
+        serde_json::from_value(serde_json::json!({
+            "id": "1", "text": "x", "scoringPlay": scoring, "type": {"text": kind}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn turnover_label_covers_every_branch() {
+        let l = |k: &str| turnover_label(&drive_play(k, false));
+        assert_eq!(l("Pass Interception Return"), Some("Interception"));
+        assert_eq!(l("Fumble Recovery (Opponent)"), Some("Fumble"));
+        assert_eq!(l("Sack Opp Fumble Recovery"), Some("Fumble"));
+        assert_eq!(l("Muffed Punt Recovery (Opponent)"), Some("Muffed punt"));
+        assert_eq!(l("Blocked Punt Recovery (Opponent)"), Some("Turnover"));
+        assert_eq!(l("Fumble Recovery (Own)"), None);
+        assert_eq!(l("Rush"), None);
+        assert_eq!(
+            turnover_label(&drive_play("Pass Interception Return", true)),
+            None
+        );
+    }
+
+    #[test]
+    fn summary_is_final_reads_the_header_status() {
+        let s: RawSummary =
+            serde_json::from_str(include_str!("testdata/espn_nfl_summary_401772988.json")).unwrap();
+        assert!(summary_is_final(&s));
+        let live: RawSummary = serde_json::from_str(
+            r#"{"header":{"competitions":[{"status":{"type":{"completed":false}}}]}}"#,
+        )
+        .unwrap();
+        assert!(!summary_is_final(&live));
+        assert!(!summary_is_final(&RawSummary::default()));
+    }
+
+    #[test]
     fn pwhl_standings_rows_read_w_l_otl_with_points() {
         let resp: StandingsResp = serde_json::from_str(
             r#"{"children":[{"name":"Eastern Conference","abbreviation":"East","standings":{"entries":[
@@ -2679,10 +3030,85 @@ mod boxscore_tests {
     use super::*;
 
     #[test]
+    fn soccer_goal_match_is_exact() {
+        let ev = |t: &str| -> RawKeyEvent {
+            serde_json::from_value(serde_json::json!({"type": {"text": t}})).unwrap()
+        };
+        let none = |_: &str| String::new();
+        assert!(soccer_event(&ev("Goal Disallowed"), &none).is_none());
+        assert!(soccer_event(&ev("Goal"), &none).is_some_and(|e| e.kind == "goal"));
+        assert!(soccer_event(&ev("Goal - Header"), &none).is_some_and(|e| e.kind == "goal"));
+        assert!(soccer_event(&ev("Penalty - Scored"), &none).is_some_and(|e| e.kind == "goal"));
+        assert!(soccer_event(&ev("Own Goal"), &none).is_some_and(|e| e.kind == "goal"));
+    }
+
+    #[test]
+    fn espn_soccer_summary_maps_halves_stats_and_key_events() {
+        let s: RawSummary =
+            serde_json::from_str(include_str!("testdata/espn_soccer_summary_401879229.json"))
+                .unwrap();
+        assert!(summary_is_final(&s));
+        let out = to_box_score(&s, &EPL);
+        let line = out.line.as_ref().unwrap();
+        assert_eq!(line.segments, ["1H", "2H"]);
+        assert_eq!(
+            (line.away.abbrev.as_str(), line.home.abbrev.as_str()),
+            ("LIV", "EVE")
+        );
+        assert!(out.team_stats.iter().any(|t| t.label == "Possession"));
+        assert_eq!(
+            out.timeline.len(),
+            14,
+            "1 goal, 1 own goal, 3 yellow cards, 9 substitutions"
+        );
+        let first = &out.timeline[0];
+        assert_eq!(
+            (
+                first.clock.as_str(),
+                first.team.as_str(),
+                first.kind.as_str()
+            ),
+            ("5'", "LIV", "goal")
+        );
+        assert_eq!(
+            first.description,
+            "Goal: Dominik Szoboszlai, assist Florian Wirtz"
+        );
+        assert_eq!(out.timeline[1].description, "Own goal: Jeremie Frimpong");
+        assert_eq!(out.timeline[1].team, "EVE");
+        assert_eq!(
+            out.timeline[2].description,
+            "Substitution: Trey Nyoni replaces Rio Ngumoha"
+        );
+        assert_eq!(out.timeline[3].description, "Yellow card: Jack Grealish");
+        assert_eq!(out.timeline.last().unwrap().clock, "90'+3'");
+    }
+
+    #[test]
+    fn espn_soccer_shootout_game_labels_extra_time_and_penalties() {
+        let s: RawSummary =
+            serde_json::from_str(include_str!("testdata/espn_soccer_summary_760489.json")).unwrap();
+        let out = to_box_score(&s, &WORLD_CUP);
+        assert_eq!(out.line.unwrap().segments, ["1H", "2H", "ET1", "ET2", "PK"]);
+        assert_eq!(
+            out.timeline.iter().filter(|e| e.kind == "goal").count(),
+            2,
+            "two headers"
+        );
+    }
+
+    #[test]
+    fn soccer_league_resolves_the_two_competitions() {
+        assert_eq!(soccer_league("Premier League"), Some(&EPL));
+        assert_eq!(soccer_league("World Cup"), Some(&WORLD_CUP));
+        assert_eq!(soccer_league("MLS"), None);
+    }
+
+    #[test]
     fn espn_to_box_score_maps_line_stats_leaders_and_players() {
         let s: RawSummary =
             serde_json::from_str(include_str!("testdata/espn_nfl_summary_401772988.json")).unwrap();
-        let out = to_box_score(&s);
+        let out = to_box_score(&s, &NFL);
 
         let line = out.line.expect("line score");
         assert!(line.segments.len() >= 4, "at least four quarters");

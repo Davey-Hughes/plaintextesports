@@ -1,0 +1,1079 @@
+{
+  "gameData": {
+    "status": {
+      "abstractGameState": "Final"
+    }
+  },
+  "liveData": {
+    "plays": {
+      "allPlays": [
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Kyle Teel walks.",
+            "awayScore": 0,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Miguel Vargas strikes out swinging.",
+            "awayScore": 0,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Double",
+            "description": "Andrew Benintendi doubles (12) on a line drive to right fielder Leody Taveras. Kyle Teel scores.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 1,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Colson Montgomery strikes out swinging.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Braden Montgomery walks.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Chase Meidroth walks. Andrew Benintendi to 3rd. Braden Montgomery to 2nd.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Tristan Peters grounds out, second baseman Jackson Holliday to first baseman Pete Alonso.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Gunnar Henderson singles on a ground ball to center fielder Tristan Peters.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Taylor Ward flies out to left fielder Junior Perez.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Kyle Teel challenged (pitch result), call on the field was overturned: Dylan Beavers called out on strikes.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Pete Alonso walks. Gunnar Henderson to 2nd.",
+            "awayScore": 1,
+            "homeScore": 0
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Samuel Basallo singles on a line drive to right fielder Braden Montgomery. Gunnar Henderson scores. Pete Alonso to 2nd.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 1,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Leody Taveras flies out to center fielder Tristan Peters.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 1,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Jacob Gonzalez called out on strikes.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Junior Perez strikes out swinging.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Kyle Teel singles on a line drive to center fielder Colton Cowser.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Forceout",
+            "description": "Miguel Vargas grounds into a force out, shortstop Gunnar Henderson to second baseman Jackson Holliday. Kyle Teel out at 2nd.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Colton Cowser walks.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Blaze Alexander flies out to right fielder Braden Montgomery.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Jackson Holliday grounds out, second baseman Chase Meidroth to first baseman Jacob Gonzalez. Colton Cowser to 2nd.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Gunnar Henderson flies out to left fielder Junior Perez.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 2,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Andrew Benintendi singles on a ground ball to right fielder Leody Taveras, deflected by first baseman Pete Alonso.",
+            "awayScore": 1,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Home Run",
+            "description": "Colson Montgomery homers (21) on a fly ball to right center field. Andrew Benintendi scores.",
+            "awayScore": 3,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Braden Montgomery walks.",
+            "awayScore": 3,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Chase Meidroth walks. Braden Montgomery to 2nd.",
+            "awayScore": 3,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Tristan Peters singles on a fly ball to right fielder Leody Taveras. Braden Montgomery to 3rd. Chase Meidroth to 2nd.",
+            "awayScore": 3,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Jacob Gonzalez singles on a line drive to left fielder Dylan Beavers. Braden Montgomery scores. Chase Meidroth scores. Tristan Peters to 3rd.",
+            "awayScore": 5,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Home Run",
+            "description": "Junior Perez homers (2) on a fly ball to center field. Tristan Peters scores. Jacob Gonzalez scores.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Kyle Teel strikes out swinging.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Pop Out",
+            "description": "Miguel Vargas pops out to second baseman Jackson Holliday.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Andrew Benintendi walks.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Colson Montgomery flies out to left fielder Dylan Beavers.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Taylor Ward strikes out swinging.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Dylan Beavers grounds out to first baseman Jacob Gonzalez.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Pete Alonso strikes out swinging.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 3,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Braden Montgomery grounds out, shortstop Gunnar Henderson to first baseman Pete Alonso.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Chase Meidroth grounds out, second baseman Jackson Holliday to first baseman Pete Alonso.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Tristan Peters singles on a line drive to right fielder Leody Taveras.",
+            "awayScore": 8,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Double",
+            "description": "Jacob Gonzalez doubles (3) on a line drive to center fielder Colton Cowser. Tristan Peters scores.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 4,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Junior Perez called out on strikes.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Walk",
+            "description": "Samuel Basallo walks.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Leody Taveras flies out to right fielder Braden Montgomery.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Colton Cowser flies out sharply to right fielder Braden Montgomery.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Blaze Alexander flies out to right fielder Braden Montgomery.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 4,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Kyle Teel strikes out swinging.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Miguel Vargas grounds out, third baseman Blaze Alexander to first baseman Pete Alonso.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Andrew Benintendi singles on a line drive to right fielder Leody Taveras.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Colson Montgomery strikes out swinging.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Jackson Holliday grounds out, second baseman Chase Meidroth to first baseman Jacob Gonzalez.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Double",
+            "description": "Gunnar Henderson doubles (16) on a fly ball to right fielder Braden Montgomery.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Taylor Ward flies out to right fielder Braden Montgomery.",
+            "awayScore": 9,
+            "homeScore": 1
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Double",
+            "description": "Dylan Beavers doubles (8) on a sharp line drive to right fielder Braden Montgomery. Gunnar Henderson scores.",
+            "awayScore": 9,
+            "homeScore": 2
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 5,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Pete Alonso singles on a sharp line drive to left fielder Junior Perez. Dylan Beavers scores.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 5,
+            "isScoringPlay": true
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Samuel Basallo flies out sharply to center fielder Tristan Peters.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 5,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Braden Montgomery strikes out swinging.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Chase Meidroth strikes out swinging.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Pop Out",
+            "description": "Tristan Peters pops out to shortstop Gunnar Henderson.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Leody Taveras singles on a ground ball to second baseman Chase Meidroth.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Colton Cowser called out on strikes.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Blaze Alexander singles on a ground ball to right fielder Braden Montgomery. Leody Taveras to 2nd.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Jackson Holliday flies out to left fielder Junior Perez.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Gunnar Henderson grounds out, second baseman Chase Meidroth to first baseman Jacob Gonzalez.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 6,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Double",
+            "description": "Jacob Gonzalez doubles (4) on a line drive to left fielder Dylan Beavers.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 7,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Junior Perez called out on strikes.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 7,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Kyle Teel grounds out, first baseman Pete Alonso to pitcher Albert Suárez. Jacob Gonzalez to 3rd.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 7,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Miguel Vargas grounds out, shortstop Gunnar Henderson to first baseman Pete Alonso.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 7,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Taylor Ward strikes out swinging.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 7,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Dylan Beavers flies out to center fielder Tristan Peters.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 7,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Pete Alonso flies out to left fielder Junior Perez.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 7,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Andrew Benintendi strikes out on a foul tip.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 8,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Colson Montgomery flies out to left fielder Dylan Beavers.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 8,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Groundout",
+            "description": "Orioles challenged (play at 1st), call on the field was overturned: Braden Montgomery grounds out, shortstop Gunnar Henderson to first baseman Pete Alonso.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 8,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Samuel Basallo singles on a ground ball to center fielder Tristan Peters.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 8,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Grounded Into DP",
+            "description": "Leody Taveras grounds into a double play, shortstop Colson Montgomery to second baseman Chase Meidroth to first baseman Jacob Gonzalez. Samuel Basallo out at 2nd. Leody Taveras out at 1st.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 8,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Colton Cowser strikes out swinging.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 8,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Lineout",
+            "description": "Chase Meidroth lines out to third baseman Blaze Alexander.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 9,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Strikeout",
+            "description": "Tristan Peters strikes out swinging.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 9,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Jacob Gonzalez flies out to center fielder Colton Cowser.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "top",
+            "inning": 9,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Single",
+            "description": "Blaze Alexander singles on a soft ground ball to third baseman Miguel Vargas.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 9,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Jackson Holliday flies out to left fielder Junior Perez.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 9,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Gunnar Henderson flies out to left fielder Junior Perez.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 9,
+            "isScoringPlay": false
+          }
+        },
+        {
+          "result": {
+            "event": "Flyout",
+            "description": "Taylor Ward flies out to center fielder Tristan Peters.",
+            "awayScore": 9,
+            "homeScore": 3
+          },
+          "about": {
+            "halfInning": "bottom",
+            "inning": 9,
+            "isScoringPlay": false
+          }
+        }
+      ]
+    }
+  }
+}

@@ -12,7 +12,7 @@ use crate::pandascore::fetch_game;
 use crate::tiering::{TierInput, is_tier_one};
 use crate::twitch::{LiveInfo, login_of};
 use crate::types::{
-    BracketMatch, BracketRound, DayGroup, EventInfo, LeagueGroup, MatchStatus, MatchView,
+    BoxScore, BracketMatch, BracketRound, DayGroup, EventInfo, LeagueGroup, MatchStatus, MatchView,
     ScheduleView, SourceLink, Sport, StandingRow, StreamView, TeamView, event_is, event_name_eq,
     full_event_name,
 };
@@ -964,7 +964,8 @@ struct CachedMotorResult {
 /// is immutable and kept until restart).
 const MOTOR_RESULT_TTL_MIN: i64 = 15;
 
-/// A finished game's box score is immutable, so cache it long.
+/// A final box score is immutable, so its DB copy is kept long. A live game's is
+/// never persisted; see [`LIVE_BOX_TTL`].
 const BOXSCORE_TTL_MIN: i64 = 360;
 
 /// Re-check a *failed* box-score fetch at most this often.
@@ -1247,38 +1248,113 @@ struct CachedBoxScore {
     fetched_at: Timestamp,
     /// True when the last fetch returned an HTTP/parse error.
     errored: bool,
+    /// The fetched document said the game was over, so it will not change.
+    done: bool,
+    /// We've seen the schedule or feed report that the game is still in progress.
+    retry_live: bool,
 }
 
-/// Whether a cached box score is fresh enough to serve: a finished real result
-/// (`!unavailable && line.is_some()`) is kept until process restart; an errored
-/// or still-unavailable one re-checks after its shorter TTL.
-fn box_score_fresh(c: &CachedBoxScore, now: Timestamp) -> bool {
-    if !c.bs.unavailable && c.bs.line.is_some() {
+/// Legacy rows have no version and may be missing the new play types.
+const BOX_SCORE_VERSION: u8 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredBoxScore<T> {
+    #[serde(default)]
+    version: u8,
+    #[serde(flatten)]
+    score: T,
+}
+
+impl<T> StoredBoxScore<T> {
+    fn is_fresh(&self, fetched_at: Timestamp, now: Timestamp) -> bool {
+        self.version == BOX_SCORE_VERSION
+            && now - fetched_at < SignedDuration::from_mins(BOXSCORE_TTL_MIN)
+    }
+}
+
+/// Expire just before the browser's next 15-second tick, with room for jitter.
+const LIVE_BOX_TTL: SignedDuration = SignedDuration::from_secs(14);
+
+/// Whether a cached box score is fresh enough to serve. A final one is kept
+/// until process restart. A failed fetch keeps the short backoff through the
+/// transition from live to final. An error on a cold finished game backs off
+/// longer. A non-final result always uses the short window.
+fn box_score_fresh(c: &CachedBoxScore, now: Timestamp, live: bool) -> bool {
+    if c.done && !c.errored {
         return true;
     }
-    let ttl = if c.errored {
-        BOXSCORE_ERR_TTL_MIN
+    let ttl = if c.errored && !live && !c.retry_live {
+        SignedDuration::from_mins(BOXSCORE_ERR_TTL_MIN)
     } else {
-        BOXSCORE_TTL_MIN
+        LIVE_BOX_TTL
     };
-    now - c.fetched_at < SignedDuration::from_mins(ttl)
+    now - c.fetched_at < ttl
+}
+
+/// What to cache when a refetch fails: while `live`, the last real document if
+/// there is one, so a transient upstream error doesn't blank a section the
+/// reader is watching. A finished game can fall back to its durable final copy
+/// during an outage, even if it lacks the new plays.
+fn after_failed_fetch(
+    prev: Option<&CachedBoxScore>,
+    live: bool,
+    durable: Option<&BoxScore>,
+) -> BoxScore {
+    match prev {
+        Some(p) if live && !p.bs.unavailable => p.bs.clone(),
+        _ if !live && let Some(score) = durable => score.clone(),
+        _ => crate::types::BoxScore {
+            unavailable: true,
+            ..Default::default()
+        },
+    }
+}
+
+/// Whether a box score may be written to the DB: only a final, real result, so
+/// a mid-game document never outlives the live window.
+fn persist_box_score(c: &CachedBoxScore) -> bool {
+    c.done && !c.errored && !c.bs.unavailable
+}
+
+/// The copy of a cached box score to hand the page. It is `pending` unless the
+/// fetched document said the game was over, so the page keeps refreshing it
+/// through the game and any gap between the schedule's Final and the feed's. A
+/// good copy kept through a failed refetch and the unavailable placeholder are
+/// both pending. Its line score also carries the sport's
+/// [`regulation_segments`], set here so a copy saved before the field existed
+/// gets it too.
+fn served_box_score(c: &CachedBoxScore, sport: crate::types::Sport) -> crate::types::BoxScore {
+    let mut bs = crate::types::BoxScore {
+        pending: !c.done,
+        ..c.bs.clone()
+    };
+    if let Some(line) = &mut bs.line {
+        line.regulation = regulation_segments(sport);
+    }
+    bs
 }
 
 /// Cap on the in-memory box-score hot tier. Each entry is a few KB; this bounds a
-/// long-running process's growth (one entry per unique finished game ever viewed)
-/// without churning hot games. Box scores are immutable once final, so an evicted
-/// one just re-fetches on its next view.
+/// long-running process's growth (one entry per unique game ever viewed, live or
+/// final) without churning hot games. An evicted one just re-fetches on its next
+/// view.
 const BOX_SCORE_CACHE_CAP: usize = 512;
 
 /// Insert into `map`, first evicting the oldest entry (by fetch time) when the map
 /// is at `cap` and the key is new — so it stays bounded. In-place updates of an
-/// existing key never evict.
+/// existing key never evict. A late fetch can't unsettle a final entry.
 fn insert_capped(
     map: &mut HashMap<String, CachedBoxScore>,
     key: String,
-    val: CachedBoxScore,
+    mut val: CachedBoxScore,
     cap: usize,
-) {
+) -> bool {
+    if let Some(current) = map.get(&key) {
+        if persist_box_score(current) {
+            return false;
+        }
+        val.retry_live |= current.retry_live || (!current.errored && !current.done);
+    }
     if map.len() >= cap
         && !map.contains_key(&key)
         && let Some(oldest) = map
@@ -1289,14 +1365,24 @@ fn insert_capped(
         map.remove(&oldest);
     }
     map.insert(key, val);
+    true
 }
 
-/// Write a box score into the hot tier under the global cap.
-fn cache_box_score(key: String, val: CachedBoxScore) {
+/// Publish the winning copy to both tiers before another request can replace it.
+fn cache_box_score(key: &str, val: CachedBoxScore, sport: Sport, write_through: bool) -> BoxScore {
     let mut map = BOX_SCORES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    insert_capped(&mut map, key, val, BOX_SCORE_CACHE_CAP);
+    let inserted = insert_capped(&mut map, key.to_owned(), val, BOX_SCORE_CACHE_CAP);
+    let current = &map[key];
+    if inserted && write_through && persist_box_score(current) {
+        let row = StoredBoxScore {
+            version: BOX_SCORE_VERSION,
+            score: &current.bs,
+        };
+        db_cache_put("box_score", key, &row, current.fetched_at);
+    }
+    served_box_score(current, sport)
 }
 
 /// Whether [`box_score`] has an upstream to fetch from. The PWHL shares
@@ -1307,19 +1393,35 @@ pub fn has_box_score(sport: crate::types::Sport, league: &str) -> bool {
     match sport {
         Sport::Mlb | Sport::Nba | Sport::Nfl => true,
         Sport::Nhl => league != crate::espn::PWHL.name,
+        Sport::Soccer => crate::espn::soccer_league(league).is_some(),
         _ => false,
     }
 }
 
-/// A finished traditional team-sports game's box score. Fetched once from the
-/// sport's upstream API, normalized to `BoxScore`, and persisted to
-/// `result_cache` (namespace `"box_score"`, key `"{slug}:{id}"`). NHL, NBA, NFL
-/// and MLB are supported; anything [`has_box_score`] refuses (the PWHL, soccer)
-/// gets an empty `BoxScore` without a fetch.
+/// The segment count of a game that didn't go past regulation, for every sport
+/// [`has_box_score`] accepts.
+fn regulation_segments(sport: crate::types::Sport) -> usize {
+    match sport {
+        Sport::Mlb => 9,
+        Sport::Nhl => 3,
+        Sport::Nba | Sport::Nfl => 4,
+        Sport::Soccer => 2,
+        _ => 0,
+    }
+}
+
+/// A traditional team-sports game's box score, live or final. Fetched from the
+/// sport's upstream API (refetched while the game is live, once it is final),
+/// normalized to `BoxScore`, and a final one persisted to
+/// `result_cache` (namespace `"box_score"`, key `"{slug}:{id}"`). Anything
+/// [`has_box_score`] refuses (the PWHL) gets an empty `BoxScore` without a fetch.
+/// Every copy it returns says through `pending` whether the page should keep
+/// refreshing it (see [`served_box_score`]).
 pub async fn box_score(
     sport: crate::types::Sport,
-    league: &str,
     id: i64,
+    league: &str,
+    live: bool,
 ) -> crate::types::BoxScore {
     if !has_box_score(sport, league) {
         return crate::types::BoxScore::default();
@@ -1327,92 +1429,98 @@ pub async fn box_score(
     let key = format!("{}:{}", sport.slug(), id);
     // 1. In-memory hot tier (also negative-caches errors/unavailable).
     {
+        let mut cache = BOX_SCORES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(c) = cache.get_mut(&key) {
+            c.retry_live |= live;
+            if box_score_fresh(c, Timestamp::now(), live) {
+                return served_box_score(c, sport);
+            }
+        }
+    }
+    // 2. Legacy rows are outage fallbacks, never a reason to skip the fetch.
+    let durable = db_cache_get::<StoredBoxScore<BoxScore>>("box_score", &key);
+    if let Some((row, at)) = &durable
+        && row.is_fresh(*at, Timestamp::now())
+    {
+        let c = CachedBoxScore {
+            bs: row.score.clone(),
+            fetched_at: *at,
+            errored: false,
+            done: true,
+            retry_live: false,
+        };
+        return cache_box_score(&key, c, sport, false);
+    }
+    // 3. Fetch from upstream, then write through to memory (always) and DB
+    //    (only for a final, real result).
+    // Include upstream latency in the expiry window so the next poll can retry.
+    let started_at = Timestamp::now();
+    let failed = || {
         let cache = BOX_SCORES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(c) = cache.get(&key)
-            && box_score_fresh(c, Timestamp::now())
-        {
-            return c.bs.clone();
-        }
-    }
-    // 2. Durable tier: the DB only holds real results (not errors).
-    if let Some((bs, at)) = db_cache_get::<crate::types::BoxScore>("box_score", &key)
-        && Timestamp::now() - at < SignedDuration::from_mins(BOXSCORE_TTL_MIN)
-    {
-        let c = CachedBoxScore {
-            bs: bs.clone(),
-            fetched_at: at,
-            errored: false,
-        };
-        cache_box_score(key.clone(), c);
-        return bs;
-    }
-    // 3. Fetch from upstream, then write through to memory (always) and DB
-    //    (only for real results).
-    let now = Timestamp::now();
-    let (bs, errored) = match sport {
+        after_failed_fetch(
+            cache.get(&key),
+            live,
+            durable.as_ref().map(|(r, _)| &r.score),
+        )
+    };
+    let (bs, errored, done) = match sport {
         crate::types::Sport::Mlb => match crate::mlb::fetch_box_score(&HTTP, id).await {
-            Ok((ls, raw)) => (crate::mlb::to_box_score(&ls, &raw), false),
-            Err(_) => (
-                crate::types::BoxScore {
-                    unavailable: true,
-                    ..Default::default()
-                },
-                true,
+            Ok((ls, raw, feed)) => (
+                crate::mlb::to_box_score(&ls, &raw, &feed),
+                false,
+                crate::mlb::feed_is_final(&feed),
             ),
+            Err(_) => (failed(), true, false),
         },
         crate::types::Sport::Nhl => match crate::nhl::fetch_box_score(&HTTP, id).await {
-            Ok((landing, rr, bs)) => (crate::nhl::to_box_score(&landing, &rr, &bs), false),
-            Err(_) => (
-                crate::types::BoxScore {
-                    unavailable: true,
-                    ..Default::default()
-                },
-                true,
+            Ok((landing, rr, bs)) => (
+                crate::nhl::to_box_score(&landing, &rr, &bs),
+                false,
+                crate::nhl::landing_is_final(&landing),
             ),
+            Err(_) => (failed(), true, false),
         },
-        crate::types::Sport::Nfl => {
-            match crate::espn::fetch_box_score(&HTTP, &crate::espn::NFL, id).await {
-                Ok(s) => (crate::espn::to_box_score(&s), false),
-                Err(_) => (
-                    crate::types::BoxScore {
-                        unavailable: true,
-                        ..Default::default()
-                    },
-                    true,
+        crate::types::Sport::Nfl | crate::types::Sport::Nba => {
+            let lg = if sport == crate::types::Sport::Nfl {
+                &crate::espn::NFL
+            } else {
+                &crate::espn::NBA
+            };
+            match crate::espn::fetch_box_score(&HTTP, lg, id).await {
+                Ok(s) => (
+                    crate::espn::to_box_score(&s, lg),
+                    false,
+                    crate::espn::summary_is_final(&s),
                 ),
+                Err(_) => (failed(), true, false),
             }
         }
-        crate::types::Sport::Nba => {
-            match crate::espn::fetch_box_score(&HTTP, &crate::espn::NBA, id).await {
-                Ok(s) => (crate::espn::to_box_score(&s), false),
-                Err(_) => (
-                    crate::types::BoxScore {
-                        unavailable: true,
-                        ..Default::default()
-                    },
-                    true,
+        crate::types::Sport::Soccer => match crate::espn::soccer_league(league) {
+            Some(lg) => match crate::espn::fetch_box_score(&HTTP, lg, id).await {
+                Ok(s) => (
+                    crate::espn::to_box_score(&s, lg),
+                    false,
+                    crate::espn::summary_is_final(&s),
                 ),
-            }
-        }
-        // No box score addressable by (sport, id). Soccer is the one that could
-        // have been: its ESPN summary needs the specific competition slug
-        // (eng.1 / World Cup / …), which isn't derivable from (sport, id).
-        _ => (crate::types::BoxScore::default(), false),
+                Err(_) => (failed(), true, false),
+            },
+            None => (crate::types::BoxScore::default(), false, true),
+        },
+        // No box score addressable by (sport, id).
+        _ => (crate::types::BoxScore::default(), false, true),
     };
-    cache_box_score(
-        key.clone(),
-        CachedBoxScore {
-            bs: bs.clone(),
-            fetched_at: now,
-            errored,
-        },
-    );
-    if !bs.unavailable && bs.line.is_some() {
-        db_cache_put("box_score", &key, &bs, now);
-    }
-    bs
+    let c = CachedBoxScore {
+        bs,
+        fetched_at: started_at,
+        errored,
+        done,
+        retry_live: live || (!errored && !done),
+    };
+    cache_box_score(&key, c, sport, true)
 }
 
 /// The ordered (section title, result ref) list a motorsport event page shows,
@@ -7289,6 +7397,8 @@ mod tests {
             bs: crate::types::BoxScore::default(),
             fetched_at: Timestamp::from_millisecond(ms).unwrap(),
             errored: false,
+            done: false,
+            retry_live: false,
         };
         let mut m: HashMap<String, CachedBoxScore> = HashMap::new();
         // Fill to cap (3) with increasing fetch times.
@@ -7315,7 +7425,179 @@ mod tests {
         assert!(has_box_score(Sport::Nhl, "NHL"));
         assert!(!has_box_score(Sport::Nhl, crate::espn::PWHL.name));
         assert!(has_box_score(Sport::Mlb, "MLB"));
-        assert!(!has_box_score(Sport::Soccer, "Premier League"));
+    }
+
+    fn cached(done: bool, errored: bool, age_secs: i64, now: Timestamp) -> CachedBoxScore {
+        CachedBoxScore {
+            bs: crate::types::BoxScore::default(),
+            fetched_at: now - SignedDuration::from_secs(age_secs),
+            errored,
+            done,
+            retry_live: false,
+        }
+    }
+
+    #[test]
+    fn a_final_box_score_stays_fresh() {
+        let now = Timestamp::now();
+        assert!(box_score_fresh(
+            &cached(true, false, 86_400, now),
+            now,
+            false
+        ));
+        assert!(box_score_fresh(
+            &cached(true, false, 86_400, now),
+            now,
+            true
+        ));
+    }
+
+    #[test]
+    fn a_live_box_score_expires_after_the_live_window() {
+        let now = Timestamp::now();
+        assert!(box_score_fresh(&cached(false, false, 13, now), now, true));
+        assert!(!box_score_fresh(&cached(false, false, 14, now), now, true));
+        // The schedule already says Final but the feed hasn't caught up: still short.
+        assert!(!box_score_fresh(&cached(false, false, 16, now), now, false));
+    }
+
+    #[test]
+    fn a_racing_preliminary_fetch_cannot_unsettle_a_final_box_score() {
+        let now = Timestamp::now();
+        let mut entries = HashMap::new();
+        let key = "nhl:1".to_owned();
+        insert_capped(&mut entries, key.clone(), cached(true, false, 1, now), 3);
+        insert_capped(&mut entries, key.clone(), cached(false, false, 2, now), 3);
+        assert!(!served_box_score(&entries[&key], Sport::Nhl).pending);
+    }
+
+    #[test]
+    fn a_failed_fetch_during_the_final_transition_keeps_the_short_retry_window() {
+        let now = Timestamp::now();
+        let mut entries = HashMap::new();
+        let key = "nhl:1".to_owned();
+        insert_capped(&mut entries, key.clone(), cached(false, false, 40, now), 3);
+        insert_capped(&mut entries, key.clone(), cached(false, true, 20, now), 3);
+        assert!(!box_score_fresh(&entries[&key], now, false));
+    }
+
+    #[test]
+    fn legacy_box_scores_are_only_used_if_the_refresh_fails() {
+        let now = Timestamp::now();
+        let row: StoredBoxScore<BoxScore> = serde_json::from_str(
+            r#"{"timeline":[{"segment":"1","clock":"02:30","team":"SJS","kind":"goal","description":"Goal: Example"}]}"#,
+        )
+        .unwrap();
+        assert!(!row.is_fresh(now, now));
+        let fallback = after_failed_fetch(None, false, Some(&row.score));
+        assert_eq!(fallback.timeline[0].clock, "02:30");
+        assert!(after_failed_fetch(None, true, Some(&row.score)).unavailable);
+
+        let current = StoredBoxScore {
+            version: BOX_SCORE_VERSION,
+            score: &row.score,
+        };
+        let json = serde_json::to_string(&current).unwrap();
+        let restored: StoredBoxScore<BoxScore> = serde_json::from_str(&json).unwrap();
+        assert!(restored.is_fresh(now, now));
+        assert_eq!(restored.score, row.score);
+    }
+
+    #[test]
+    fn an_errored_fetch_backs_off_briefly_while_live() {
+        let now = Timestamp::now();
+        assert!(!box_score_fresh(&cached(false, true, 16, now), now, true));
+        assert!(box_score_fresh(&cached(false, true, 16, now), now, false));
+        assert!(!box_score_fresh(
+            &cached(false, true, 6 * 60, now),
+            now,
+            false
+        ));
+    }
+
+    #[test]
+    fn a_live_error_can_be_retried_on_the_next_client_tick() {
+        let poll_started = Timestamp::now();
+        let failed_at = poll_started + SignedDuration::from_millis(500);
+        let next_poll = poll_started + SignedDuration::from_secs(15);
+        let error = cached(false, true, 0, failed_at);
+
+        assert!(!box_score_fresh(&error, next_poll, true));
+    }
+
+    #[test]
+    fn a_failed_refetch_keeps_the_last_good_box_score() {
+        let now = Timestamp::now();
+        let mut good = cached(false, false, 20, now);
+        good.bs.line = Some(crate::types::LineScore::default());
+        assert!(!after_failed_fetch(Some(&good), true, None).unavailable);
+        assert!(after_failed_fetch(Some(&good), true, None).line.is_some());
+        // A copy already kept through one failure survives a second.
+        good.errored = true;
+        assert!(after_failed_fetch(Some(&good), true, None).line.is_some());
+        // Not live: an earlier copy is not revived.
+        assert!(after_failed_fetch(Some(&good), false, None).unavailable);
+        let mut placeholder = cached(false, true, 20, now);
+        placeholder.bs.unavailable = true;
+        assert!(after_failed_fetch(Some(&placeholder), true, None).unavailable);
+        assert!(after_failed_fetch(None, true, None).unavailable);
+    }
+
+    #[test]
+    fn only_a_final_box_score_is_written_to_the_db() {
+        let now = Timestamp::now();
+        assert!(persist_box_score(&cached(true, false, 0, now)));
+        assert!(!persist_box_score(&cached(false, false, 0, now)));
+        assert!(!persist_box_score(&cached(true, true, 0, now)));
+        let mut unavailable = cached(true, false, 0, now);
+        unavailable.bs.unavailable = true;
+        assert!(!persist_box_score(&unavailable));
+    }
+
+    #[test]
+    fn only_a_final_copy_is_served_settled() {
+        let now = Timestamp::now();
+        let nhl = crate::types::Sport::Nhl;
+        assert!(!served_box_score(&cached(true, false, 0, now), nhl).pending);
+        // Mid-game, or the schedule says Final before the feed does.
+        assert!(served_box_score(&cached(false, false, 0, now), nhl).pending);
+        // The last good copy kept through a failed refetch.
+        let mut kept = cached(false, true, 0, now);
+        kept.bs.line = Some(crate::types::LineScore::default());
+        let served = served_box_score(&kept, nhl);
+        assert!(served.pending);
+        assert!(served.line.is_some());
+        // The unavailable placeholder.
+        let mut placeholder = cached(false, true, 0, now);
+        placeholder.bs.unavailable = true;
+        assert!(served_box_score(&placeholder, nhl).pending);
+    }
+
+    #[test]
+    fn served_box_score_sets_the_regulation_per_sport() {
+        use crate::types::Sport;
+        let now = Timestamp::now();
+        let mut with_line = cached(true, false, 0, now);
+        with_line.bs.line = Some(crate::types::LineScore::default());
+        for (sport, regulation) in [
+            (Sport::Mlb, 9),
+            (Sport::Nhl, 3),
+            (Sport::Nba, 4),
+            (Sport::Nfl, 4),
+            (Sport::Soccer, 2),
+        ] {
+            let served = served_box_score(&with_line, sport);
+            assert_eq!(served.line.unwrap().regulation, regulation);
+        }
+        let without = cached(true, false, 0, now);
+        assert!(served_box_score(&without, Sport::Mlb).line.is_none());
+    }
+
+    #[test]
+    fn has_box_score_covers_the_two_soccer_competitions() {
+        assert!(has_box_score(Sport::Soccer, "Premier League"));
+        assert!(has_box_score(Sport::Soccer, "World Cup"));
+        assert!(!has_box_score(Sport::Soccer, "MLS"));
     }
 
     #[test]

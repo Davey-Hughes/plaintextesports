@@ -1,0 +1,3627 @@
+{
+  "header": {
+    "id": "760489",
+    "uid": "s:600~l:606~e:760489",
+    "season": {
+      "year": 2026,
+      "current": true,
+      "type": 13801,
+      "name": "2026 FIFA World Cup, Round of 32"
+    },
+    "timeValid": true,
+    "competitions": [
+      {
+        "id": "760489",
+        "uid": "s:600~l:606~e:760489~c:760489",
+        "date": "2026-06-29T20:30Z",
+        "neutralSite": false,
+        "conferenceCompetition": false,
+        "boxscoreAvailable": true,
+        "commentaryAvailable": true,
+        "liveAvailable": false,
+        "onWatchESPN": false,
+        "recent": false,
+        "wallclockAvailable": true,
+        "boxscoreSource": "full",
+        "playByPlaySource": "full",
+        "competitors": [
+          {
+            "id": "481",
+            "uid": "s:600~t:481",
+            "order": 0,
+            "homeAway": "home",
+            "winner": false,
+            "advance": false,
+            "team": {
+              "id": "481",
+              "guid": "de751eda-c32e-4714-1774-ff1ead8ca19b",
+              "uid": "s:600~t:481",
+              "location": "Germany",
+              "name": "Germany",
+              "abbreviation": "GER",
+              "displayName": "Germany",
+              "shortDisplayName": "Germany",
+              "color": "FFFFFF",
+              "alternateColor": "00CED1",
+              "logos": [
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/countries/500/ger.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "default"
+                  ],
+                  "lastUpdated": "2023-10-25T16:19Z"
+                },
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/countries/500-dark/ger.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "dark"
+                  ],
+                  "lastUpdated": "2023-10-25T16:22Z"
+                }
+              ],
+              "groups": {
+                "name": "FIFA World Cup"
+              },
+              "links": [
+                {
+                  "rel": [
+                    "clubhouse",
+                    "desktop",
+                    "team"
+                  ],
+                  "href": "https://www.espn.com/soccer/team/_/id/481/germany",
+                  "text": "Clubhouse"
+                }
+              ],
+              "form": "WWDWL"
+            },
+            "score": "1",
+            "linescores": [
+              {
+                "displayValue": "0"
+              },
+              {
+                "displayValue": "1"
+              },
+              {
+                "displayValue": "0"
+              },
+              {
+                "displayValue": "0"
+              },
+              {
+                "displayValue": "3"
+              }
+            ],
+            "record": [],
+            "possession": false,
+            "shootoutScore": 3.0
+          },
+          {
+            "id": "210",
+            "uid": "s:600~t:210",
+            "order": 1,
+            "homeAway": "away",
+            "winner": true,
+            "advance": true,
+            "team": {
+              "id": "210",
+              "guid": "67227b21-5b19-9dd2-b805-534045f412f9",
+              "uid": "s:600~t:210",
+              "location": "Paraguay",
+              "name": "Paraguay",
+              "abbreviation": "PAR",
+              "displayName": "Paraguay",
+              "shortDisplayName": "Paraguay",
+              "color": "ea2300",
+              "alternateColor": "21418c",
+              "logos": [
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/countries/500/par.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "default"
+                  ],
+                  "lastUpdated": "2026-06-16T22:28Z"
+                },
+                {
+                  "href": "https://a.espncdn.com/i/teamlogos/countries/500-dark/par.png",
+                  "width": 500,
+                  "height": 500,
+                  "alt": "",
+                  "rel": [
+                    "full",
+                    "dark"
+                  ],
+                  "lastUpdated": "2026-06-16T22:29Z"
+                }
+              ],
+              "groups": {
+                "name": "FIFA World Cup"
+              },
+              "links": [
+                {
+                  "rel": [
+                    "clubhouse",
+                    "desktop",
+                    "team"
+                  ],
+                  "href": "https://www.espn.com/soccer/team/_/id/210/paraguay",
+                  "text": "Clubhouse"
+                }
+              ],
+              "form": "WWWWL"
+            },
+            "score": "1",
+            "linescores": [
+              {
+                "displayValue": "1"
+              },
+              {
+                "displayValue": "0"
+              },
+              {
+                "displayValue": "0"
+              },
+              {
+                "displayValue": "0"
+              },
+              {
+                "displayValue": "4"
+              }
+            ],
+            "record": [],
+            "possession": false,
+            "shootoutScore": 4.0
+          }
+        ],
+        "notes": [
+          {
+            "type": "event",
+            "headline": "Paraguay advance 4-3 on penalties"
+          },
+          {
+            "type": "event-ingest-note",
+            "date": "2026-06-30T09:20Z",
+            "text": "Paraguay advances.",
+            "source": "38"
+          }
+        ],
+        "status": {
+          "type": {
+            "id": "47",
+            "name": "STATUS_FINAL_PEN",
+            "state": "post",
+            "completed": true,
+            "description": "Final Score - After Penalties",
+            "detail": "FT-Pens",
+            "shortDetail": "FT-Pens"
+          }
+        },
+        "broadcasts": [
+          {
+            "type": {
+              "id": "1",
+              "shortName": "TV"
+            },
+            "market": {},
+            "media": {
+              "shortName": "Fox"
+            },
+            "lang": "en",
+            "region": "us",
+            "isNational": false
+          },
+          {
+            "type": {
+              "id": "1",
+              "shortName": "TV"
+            },
+            "market": {},
+            "media": {
+              "shortName": "Tele"
+            },
+            "lang": "en",
+            "region": "us",
+            "isNational": false
+          },
+          {
+            "type": {
+              "id": "4",
+              "shortName": "STREAMING"
+            },
+            "market": {},
+            "media": {
+              "shortName": "FOX One"
+            },
+            "lang": "en",
+            "region": "us",
+            "isNational": false
+          }
+        ],
+        "details": [
+          {
+            "clock": {
+              "value": 2480.0,
+              "displayValue": "42'"
+            },
+            "scoringPlay": true,
+            "team": {
+              "id": "210",
+              "uid": "s:600~t:210",
+              "location": "Paraguay",
+              "name": "Paraguay",
+              "abbreviation": "PAR",
+              "displayName": "Paraguay"
+            },
+            "participants": [
+              {
+                "athlete": {
+                  "id": "20975",
+                  "displayName": "Julio Enciso",
+                  "shortName": "J. Enciso",
+                  "links": [
+                    {
+                      "language": "en-US",
+                      "rel": [
+                        "playercard",
+                        "desktop",
+                        "athlete"
+                      ],
+                      "href": "https://www.espn.com/soccer/player/_/id/20975/julio-enciso",
+                      "text": "Player Card",
+                      "shortText": "Player Card"
+                    }
+                  ]
+                }
+              },
+              {
+                "athlete": {
+                  "id": "297328",
+                  "displayName": "Matías Galarza",
+                  "shortName": "M. Galarza",
+                  "links": [
+                    {
+                      "language": "en-US",
+                      "rel": [
+                        "playercard",
+                        "desktop",
+                        "athlete"
+                      ],
+                      "href": "https://www.espn.com/soccer/player/_/id/297328/matias-galarza",
+                      "text": "Player Card",
+                      "shortText": "Player Card"
+                    }
+                  ]
+                }
+              }
+            ],
+            "addedClock": {
+              "value": 0.0,
+              "displayValue": ""
+            },
+            "redCard": false,
+            "penaltyKick": false,
+            "ownGoal": false
+          },
+          {
+            "clock": {
+              "value": 3222.0,
+              "displayValue": "54'"
+            },
+            "scoringPlay": true,
+            "team": {
+              "id": "481",
+              "uid": "s:600~t:481",
+              "location": "Germany",
+              "name": "Germany",
+              "abbreviation": "GER",
+              "displayName": "Germany"
+            },
+            "participants": [
+              {
+                "athlete": {
+                  "id": "231182",
+                  "displayName": "Kai Havertz",
+                  "shortName": "K. Havertz",
+                  "links": [
+                    {
+                      "language": "en-US",
+                      "rel": [
+                        "playercard",
+                        "desktop",
+                        "athlete"
+                      ],
+                      "href": "https://www.espn.com/soccer/player/_/id/231182/kai-havertz",
+                      "text": "Player Card",
+                      "shortText": "Player Card"
+                    }
+                  ]
+                }
+              },
+              {
+                "athlete": {
+                  "id": "303748",
+                  "displayName": "Florian Wirtz",
+                  "shortName": "F. Wirtz",
+                  "links": [
+                    {
+                      "language": "en-US",
+                      "rel": [
+                        "playercard",
+                        "desktop",
+                        "athlete"
+                      ],
+                      "href": "https://www.espn.com/soccer/player/_/id/303748/florian-wirtz",
+                      "text": "Player Card",
+                      "shortText": "Player Card"
+                    }
+                  ]
+                }
+              }
+            ],
+            "addedClock": {
+              "value": 0.0,
+              "displayValue": ""
+            },
+            "redCard": false,
+            "penaltyKick": false,
+            "ownGoal": false
+          }
+        ],
+        "groups": {
+          "id": "1",
+          "name": "Group 1",
+          "abbreviation": "Group 1"
+        },
+        "isFinal": false,
+        "isThirdPlace": false,
+        "altGameNote": "FIFA World Cup, Round of 32",
+        "boxscoreMinutes": false,
+        "shotMapAvailable": true
+      }
+    ],
+    "links": [
+      {
+        "rel": [
+          "summary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/match/_/gameId/760489/paraguay-germany",
+        "text": "Summary",
+        "shortText": "Summary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "recap",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/report/_/gameId/760489",
+        "text": "Report",
+        "shortText": "Report",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "commentary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/commentary/_/gameId/760489",
+        "text": "Commentary",
+        "shortText": "Commentary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "videos",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/video/_/gameId/760489",
+        "text": "Videos",
+        "shortText": "Videos",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "bracket",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/bracket/_/season/2026/league/fifa.world",
+        "text": "Bracket",
+        "shortText": "Bracket",
+        "isExternal": false,
+        "isPremium": false
+      }
+    ],
+    "league": {
+      "id": "606",
+      "uid": "s:600~l:606",
+      "name": "FIFA World Cup",
+      "abbreviation": "FIFA World Cup",
+      "shortName": "FIFA World Cup",
+      "midsizeName": "FIFA.WORLD",
+      "slug": "fifa.world",
+      "isTournament": true,
+      "links": [
+        {
+          "rel": [
+            "index",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/worldcup/",
+          "text": "Index"
+        },
+        {
+          "rel": [
+            "index",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:606",
+          "text": "Index"
+        },
+        {
+          "rel": [
+            "schedule",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/schedule/_/league/fifa.world",
+          "text": "Schedule"
+        },
+        {
+          "rel": [
+            "schedule",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:606&section=scores",
+          "text": "Schedule"
+        },
+        {
+          "rel": [
+            "standings",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/table/_/league/fifa.world",
+          "text": "Standings"
+        },
+        {
+          "rel": [
+            "standings",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:606&section=standings",
+          "text": "Standings"
+        },
+        {
+          "rel": [
+            "scores",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/scoreboard/_/league/fifa.world",
+          "text": "Scores"
+        },
+        {
+          "rel": [
+            "scores",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:606&section=scores",
+          "text": "Scores"
+        },
+        {
+          "rel": [
+            "stats",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/stats/_/league/fifa.world",
+          "text": "Stats"
+        },
+        {
+          "rel": [
+            "stats",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:606&section=stats",
+          "text": "Stats"
+        },
+        {
+          "rel": [
+            "teams",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/teams/_/league/fifa.world",
+          "text": "Teams"
+        },
+        {
+          "rel": [
+            "playoff-bracket",
+            "desktop",
+            "league"
+          ],
+          "href": "https://www.espn.com/soccer/bracket",
+          "text": "Bracket"
+        },
+        {
+          "rel": [
+            "playoff-bracket",
+            "sportscenter",
+            "app",
+            "league"
+          ],
+          "href": "sportscenter://x-callback-url/showClubhouse?uid=s:600~l:606&section=bracket",
+          "text": "Bracket"
+        }
+      ],
+      "logos": [
+        {
+          "href": "https://a.espncdn.com/i/leaguelogos/soccer/500/4.png",
+          "rel": [
+            "full",
+            "default"
+          ]
+        },
+        {
+          "href": "https://a.espncdn.com/i/leaguelogos/soccer/500-dark/4.png",
+          "rel": [
+            "full",
+            "dark"
+          ]
+        }
+      ]
+    },
+    "linksv4": [
+      {
+        "rel": [
+          "summary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/match/_/gameId/760489/paraguay-germany",
+        "text": "Gamecast",
+        "shortText": "Summary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "recap",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/report/_/gameId/760489",
+        "text": "Recap",
+        "shortText": "Recap",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "teamstats",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/team-stats/_/gameId/760489",
+        "text": "Team Stats",
+        "shortText": "Team Stats",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "playerstats",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/player-stats/_/gameId/760489",
+        "text": "Player Stats",
+        "shortText": "Player Stats",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "commentary",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/commentary/_/gameId/760489",
+        "text": "Commentary",
+        "shortText": "Commentary",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "videos",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/video/_/gameId/760489",
+        "text": "Videos",
+        "shortText": "Videos",
+        "isExternal": false,
+        "isPremium": false
+      },
+      {
+        "rel": [
+          "bracket",
+          "desktop",
+          "event"
+        ],
+        "href": "https://www.espn.com/soccer/bracket/_/season/2026/league/fifa.world",
+        "text": "Bracket",
+        "shortText": "Bracket",
+        "isExternal": false,
+        "isPremium": false
+      }
+    ],
+    "gameNote": "Paraguay advance 4-3 on penalties"
+  },
+  "boxscore": {
+    "teams": [
+      {
+        "team": {
+          "id": "481",
+          "uid": "s:600~t:481",
+          "slug": "ger",
+          "location": "Germany",
+          "name": "Germany",
+          "abbreviation": "GER",
+          "displayName": "Germany",
+          "shortDisplayName": "Germany",
+          "color": "FFFFFF",
+          "alternateColor": "00CED1",
+          "logo": "https://a.espncdn.com/i/teamlogos/countries/500/ger.png",
+          "uniform": {
+            "type": "home",
+            "color": "ffffff",
+            "alternateColor": "000000"
+          }
+        },
+        "statistics": [
+          {
+            "name": "foulsCommitted",
+            "displayValue": "18",
+            "label": "Fouls"
+          },
+          {
+            "name": "yellowCards",
+            "displayValue": "2",
+            "label": "Yellow Cards"
+          },
+          {
+            "name": "redCards",
+            "displayValue": "0",
+            "label": "Red Cards"
+          },
+          {
+            "name": "offsides",
+            "displayValue": "4",
+            "label": "Offsides"
+          },
+          {
+            "name": "wonCorners",
+            "displayValue": "16",
+            "label": "Corner Kicks"
+          },
+          {
+            "name": "saves",
+            "displayValue": "2",
+            "label": "Saves"
+          },
+          {
+            "name": "possessionPct",
+            "displayValue": "75.6",
+            "label": "Possession"
+          },
+          {
+            "name": "totalShots",
+            "displayValue": "21",
+            "label": "SHOTS"
+          },
+          {
+            "name": "shotsOnTarget",
+            "displayValue": "6",
+            "label": "ON GOAL"
+          },
+          {
+            "name": "shotPct",
+            "displayValue": "0.3",
+            "label": "On Target %"
+          },
+          {
+            "name": "penaltyKickGoals",
+            "displayValue": "0",
+            "label": "Penalty Goals"
+          },
+          {
+            "name": "penaltyKickShots",
+            "displayValue": "0",
+            "label": "Penalty Kicks Taken"
+          },
+          {
+            "name": "accuratePasses",
+            "displayValue": "725",
+            "label": "Accurate Passes"
+          },
+          {
+            "name": "totalPasses",
+            "displayValue": "805",
+            "label": "Passes"
+          },
+          {
+            "name": "passPct",
+            "displayValue": "0.9",
+            "label": "Pass Completion %"
+          },
+          {
+            "name": "accurateCrosses",
+            "displayValue": "9",
+            "label": "Accurate Crosses"
+          },
+          {
+            "name": "totalCrosses",
+            "displayValue": "55",
+            "label": "Crosses"
+          },
+          {
+            "name": "crossPct",
+            "displayValue": "0.2",
+            "label": "Cross %"
+          },
+          {
+            "name": "totalLongBalls",
+            "displayValue": "40",
+            "label": "Long Balls"
+          },
+          {
+            "name": "accurateLongBalls",
+            "displayValue": "27",
+            "label": "Accurate Long Balls"
+          },
+          {
+            "name": "longballPct",
+            "displayValue": "0.7",
+            "label": "Long Balls %"
+          },
+          {
+            "name": "blockedShots",
+            "displayValue": "8",
+            "label": "Blocked Shots"
+          },
+          {
+            "name": "effectiveTackles",
+            "displayValue": "7",
+            "label": "Effective Tackles"
+          },
+          {
+            "name": "totalTackles",
+            "displayValue": "13",
+            "label": "Tackles"
+          },
+          {
+            "name": "tacklePct",
+            "displayValue": "0.5",
+            "label": "Tackle %"
+          },
+          {
+            "name": "interceptions",
+            "displayValue": "4",
+            "label": "Interceptions"
+          },
+          {
+            "name": "effectiveClearance",
+            "displayValue": "23",
+            "label": "Effective Clearances"
+          },
+          {
+            "name": "totalClearance",
+            "displayValue": "23",
+            "label": "Clearances"
+          }
+        ],
+        "displayOrder": 1,
+        "homeAway": "home"
+      },
+      {
+        "team": {
+          "id": "210",
+          "uid": "s:600~t:210",
+          "slug": "par",
+          "location": "Paraguay",
+          "name": "Paraguay",
+          "abbreviation": "PAR",
+          "displayName": "Paraguay",
+          "shortDisplayName": "Paraguay",
+          "color": "ea2300",
+          "alternateColor": "21418c",
+          "logo": "https://a.espncdn.com/i/teamlogos/countries/500/par.png",
+          "uniform": {
+            "type": "away",
+            "color": "21212d",
+            "alternateColor": "0085a7"
+          }
+        },
+        "statistics": [
+          {
+            "name": "foulsCommitted",
+            "displayValue": "12",
+            "label": "Fouls"
+          },
+          {
+            "name": "yellowCards",
+            "displayValue": "2",
+            "label": "Yellow Cards"
+          },
+          {
+            "name": "redCards",
+            "displayValue": "0",
+            "label": "Red Cards"
+          },
+          {
+            "name": "offsides",
+            "displayValue": "1",
+            "label": "Offsides"
+          },
+          {
+            "name": "wonCorners",
+            "displayValue": "6",
+            "label": "Corner Kicks"
+          },
+          {
+            "name": "saves",
+            "displayValue": "6",
+            "label": "Saves"
+          },
+          {
+            "name": "possessionPct",
+            "displayValue": "24.4",
+            "label": "Possession"
+          },
+          {
+            "name": "totalShots",
+            "displayValue": "7",
+            "label": "SHOTS"
+          },
+          {
+            "name": "shotsOnTarget",
+            "displayValue": "3",
+            "label": "ON GOAL"
+          },
+          {
+            "name": "shotPct",
+            "displayValue": "0.4",
+            "label": "On Target %"
+          },
+          {
+            "name": "penaltyKickGoals",
+            "displayValue": "0",
+            "label": "Penalty Goals"
+          },
+          {
+            "name": "penaltyKickShots",
+            "displayValue": "0",
+            "label": "Penalty Kicks Taken"
+          },
+          {
+            "name": "accuratePasses",
+            "displayValue": "160",
+            "label": "Accurate Passes"
+          },
+          {
+            "name": "totalPasses",
+            "displayValue": "255",
+            "label": "Passes"
+          },
+          {
+            "name": "passPct",
+            "displayValue": "0.6",
+            "label": "Pass Completion %"
+          },
+          {
+            "name": "accurateCrosses",
+            "displayValue": "6",
+            "label": "Accurate Crosses"
+          },
+          {
+            "name": "totalCrosses",
+            "displayValue": "21",
+            "label": "Crosses"
+          },
+          {
+            "name": "crossPct",
+            "displayValue": "0.3",
+            "label": "Cross %"
+          },
+          {
+            "name": "totalLongBalls",
+            "displayValue": "78",
+            "label": "Long Balls"
+          },
+          {
+            "name": "accurateLongBalls",
+            "displayValue": "20",
+            "label": "Accurate Long Balls"
+          },
+          {
+            "name": "longballPct",
+            "displayValue": "0.3",
+            "label": "Long Balls %"
+          },
+          {
+            "name": "blockedShots",
+            "displayValue": "2",
+            "label": "Blocked Shots"
+          },
+          {
+            "name": "effectiveTackles",
+            "displayValue": "20",
+            "label": "Effective Tackles"
+          },
+          {
+            "name": "totalTackles",
+            "displayValue": "33",
+            "label": "Tackles"
+          },
+          {
+            "name": "tacklePct",
+            "displayValue": "0.6",
+            "label": "Tackle %"
+          },
+          {
+            "name": "interceptions",
+            "displayValue": "13",
+            "label": "Interceptions"
+          },
+          {
+            "name": "effectiveClearance",
+            "displayValue": "55",
+            "label": "Effective Clearances"
+          },
+          {
+            "name": "totalClearance",
+            "displayValue": "55",
+            "label": "Clearances"
+          }
+        ],
+        "displayOrder": 2,
+        "homeAway": "away"
+      }
+    ]
+  },
+  "keyEvents": [
+    {
+      "id": "49661340",
+      "type": {
+        "id": "80",
+        "text": "Kickoff",
+        "type": "kickoff"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 0.0,
+        "displayValue": ""
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:30:14Z",
+      "shootout": false
+    },
+    {
+      "id": "49661376",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match because of an injury Gustavo Gómez (Paraguay).",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 189.0,
+        "displayValue": "4'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:33:23Z",
+      "shootout": false
+    },
+    {
+      "id": "49661377",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 189.0,
+        "displayValue": "4'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:33:24Z",
+      "shootout": false
+    },
+    {
+      "id": "49661380",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 264.0,
+        "displayValue": "5'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:34:38Z",
+      "shootout": false
+    },
+    {
+      "id": "49661381",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 264.0,
+        "displayValue": "5'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:34:38Z",
+      "shootout": false
+    },
+    {
+      "id": "49661510",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match because of an injury Juan José Cáceres (Paraguay).",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 743.0,
+        "displayValue": "13'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:42:37Z",
+      "shootout": false
+    },
+    {
+      "id": "49661508",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 743.0,
+        "displayValue": "13'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:42:38Z",
+      "shootout": false
+    },
+    {
+      "id": "49661511",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 781.0,
+        "displayValue": "14'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:43:15Z",
+      "shootout": false
+    },
+    {
+      "id": "49661512",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 781.0,
+        "displayValue": "14'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:43:15Z",
+      "shootout": false
+    },
+    {
+      "id": "49661682",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match for a drinks break.",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 1360.0,
+        "displayValue": "23'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:52:54Z",
+      "shootout": false
+    },
+    {
+      "id": "49661683",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 1360.0,
+        "displayValue": "23'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:52:55Z",
+      "shootout": false
+    },
+    {
+      "id": "49661686",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 1540.0,
+        "displayValue": "26'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:55:54Z",
+      "shootout": false
+    },
+    {
+      "id": "49661685",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 1540.0,
+        "displayValue": "26'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T20:55:55Z",
+      "shootout": false
+    },
+    {
+      "id": "49661929",
+      "type": {
+        "id": "137",
+        "text": "Goal - Header",
+        "type": "goal---header"
+      },
+      "text": "Goal! Germany 0, Paraguay 1. Julio Enciso (Paraguay) header from the centre of the box to the bottom left corner. Assisted by Matías Galarza with a cross following a corner.",
+      "shortText": "Julio Enciso Goal - Header",
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 2480.0,
+        "displayValue": "42'"
+      },
+      "scoringPlay": true,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "20975",
+            "displayName": "Julio Enciso"
+          }
+        },
+        {
+          "athlete": {
+            "id": "297328",
+            "displayName": "Matías Galarza"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:11:34Z",
+      "shootout": false,
+      "goalPositionY": 52.4,
+      "fieldPositionX": 89.7,
+      "fieldPositionY": 49.6,
+      "fieldPosition2X": 100.0,
+      "fieldPosition2Y": 52.4
+    },
+    {
+      "id": "49662056",
+      "type": {
+        "id": "81",
+        "text": "Halftime",
+        "type": "halftime"
+      },
+      "period": {
+        "number": 1
+      },
+      "clock": {
+        "value": 2700.0,
+        "displayValue": "45'+6'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:20:25Z",
+      "shootout": false
+    },
+    {
+      "id": "49662059",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Germany. Leon Goretzka replaces Felix Nmecha.",
+      "shortText": "Leon Goretzka Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 2700.0,
+        "displayValue": "45'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "174550",
+            "displayName": "Leon Goretzka"
+          }
+        },
+        {
+          "athlete": {
+            "id": "281122",
+            "displayName": "Felix Nmecha"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:35:46Z",
+      "shootout": false
+    },
+    {
+      "id": "49662064",
+      "type": {
+        "id": "82",
+        "text": "Start 2nd Half",
+        "type": "start-2nd-half"
+      },
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 2700.0,
+        "displayValue": "45'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:38:09Z",
+      "shootout": false
+    },
+    {
+      "id": "49662217",
+      "type": {
+        "id": "137",
+        "text": "Goal - Header",
+        "type": "goal---header"
+      },
+      "text": "Goal! Germany 1, Paraguay 1. Kai Havertz (Germany) header from the centre of the box to the bottom right corner. Assisted by Florian Wirtz with a cross.",
+      "shortText": "Kai Havertz Goal - Header",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3222.0,
+        "displayValue": "54'"
+      },
+      "scoringPlay": true,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "231182",
+            "displayName": "Kai Havertz"
+          }
+        },
+        {
+          "athlete": {
+            "id": "303748",
+            "displayName": "Florian Wirtz"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:46:50Z",
+      "shootout": false,
+      "goalPositionY": 46.1,
+      "fieldPositionX": 88.9,
+      "fieldPositionY": 52.2,
+      "fieldPosition2X": 100.0,
+      "fieldPosition2Y": 46.1
+    },
+    {
+      "id": "49662219",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Paraguay. Gustavo Caballero replaces Gabriel Ávalos.",
+      "shortText": "Gustavo Caballero Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3287.0,
+        "displayValue": "55'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "154853",
+            "displayName": "Gustavo Caballero"
+          }
+        },
+        {
+          "athlete": {
+            "id": "208421",
+            "displayName": "Gabriel Ávalos"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:47:55Z",
+      "shootout": false
+    },
+    {
+      "id": "49662246",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match because of an injury Julio Enciso (Paraguay).",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3347.0,
+        "displayValue": "56'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:48:55Z",
+      "shootout": false
+    },
+    {
+      "id": "49662244",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3347.0,
+        "displayValue": "56'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:48:56Z",
+      "shootout": false
+    },
+    {
+      "id": "49662249",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3414.0,
+        "displayValue": "57'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:50:02Z",
+      "shootout": false
+    },
+    {
+      "id": "49662250",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3414.0,
+        "displayValue": "57'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:50:03Z",
+      "shootout": false
+    },
+    {
+      "id": "49662251",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Paraguay. Mauricio replaces Julio Enciso because of an injury.",
+      "shortText": "Maurício Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3415.0,
+        "displayValue": "57'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "289046",
+            "displayName": "Maurício"
+          }
+        },
+        {
+          "athlete": {
+            "id": "20975",
+            "displayName": "Julio Enciso"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:50:04Z",
+      "shootout": false
+    },
+    {
+      "id": "49662326",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Germany. Jamal Musiala replaces Deniz Undav.",
+      "shortText": "Jamal Musiala Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3769.0,
+        "displayValue": "63'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "303821",
+            "displayName": "Jamal Musiala"
+          }
+        },
+        {
+          "athlete": {
+            "id": "273300",
+            "displayName": "Deniz Undav"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:55:57Z",
+      "shootout": false
+    },
+    {
+      "id": "49662353",
+      "type": {
+        "id": "94",
+        "text": "Yellow Card",
+        "type": "yellow-card"
+      },
+      "text": "Andrés Cubas (Paraguay) is shown the yellow card for a bad foul.",
+      "shortText": "Andrés Cubas Yellow Card",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 3853.0,
+        "displayValue": "65'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "202501",
+            "displayName": "Andrés Cubas"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T21:57:21Z",
+      "shootout": false
+    },
+    {
+      "id": "49662393",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match for a drinks break.",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4191.0,
+        "displayValue": "70'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:02:59Z",
+      "shootout": false
+    },
+    {
+      "id": "49662394",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4191.0,
+        "displayValue": "70'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:03:00Z",
+      "shootout": false
+    },
+    {
+      "id": "49662396",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4350.0,
+        "displayValue": "73'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:05:39Z",
+      "shootout": false
+    },
+    {
+      "id": "49662397",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4350.0,
+        "displayValue": "73'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:05:39Z",
+      "shootout": false
+    },
+    {
+      "id": "49662512",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Germany. Waldemar Anton replaces Aleksandar Pavlovic.",
+      "shortText": "Waldemar Anton Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 4719.0,
+        "displayValue": "79'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "220714",
+            "displayName": "Waldemar Anton"
+          }
+        },
+        {
+          "athlete": {
+            "id": "359370",
+            "displayName": "Aleksandar Pavlovic"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:11:47Z",
+      "shootout": false
+    },
+    {
+      "id": "49662691",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Germany. Nick Woltemade replaces Leroy Sané.",
+      "shortText": "Nick Woltemade Substitution",
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5253.0,
+        "displayValue": "88'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "298349",
+            "displayName": "Nick Woltemade"
+          }
+        },
+        {
+          "athlete": {
+            "id": "202641",
+            "displayName": "Leroy Sané"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:20:42Z",
+      "shootout": false
+    },
+    {
+      "id": "49662800",
+      "type": {
+        "id": "83",
+        "text": "End Regular Time",
+        "type": "end-regular-time"
+      },
+      "period": {
+        "number": 2
+      },
+      "clock": {
+        "value": 5400.0,
+        "displayValue": "90'+6'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:28:14Z",
+      "shootout": false
+    },
+    {
+      "id": "49662802",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Paraguay. Gustavo Velázquez replaces Miguel Almirón.",
+      "shortText": "Gustavo Velázquez Substitution",
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 5400.0,
+        "displayValue": "90'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "119413",
+            "displayName": "Gustavo Velázquez"
+          }
+        },
+        {
+          "athlete": {
+            "id": "48128",
+            "displayName": "Miguel Almirón"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:32:01Z",
+      "shootout": false
+    },
+    {
+      "id": "49662809",
+      "type": {
+        "id": "84",
+        "text": "Start Extra Time",
+        "type": "start-extra-time"
+      },
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 5400.0,
+        "displayValue": "90'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:33:18Z",
+      "shootout": false
+    },
+    {
+      "id": "49662925",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Paraguay. Braian Ojeda replaces Juan José Cáceres.",
+      "shortText": "Braian Ojeda Substitution",
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 5908.0,
+        "displayValue": "99'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "265977",
+            "displayName": "Braian Ojeda"
+          }
+        },
+        {
+          "athlete": {
+            "id": "84295",
+            "displayName": "Juan Jose Cáceres"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:41:46Z",
+      "shootout": false
+    },
+    {
+      "id": "49662926",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Paraguay. Antonio Sanabria replaces Damián Bobadilla.",
+      "shortText": "Antonio Sanabria Substitution",
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 5936.0,
+        "displayValue": "99'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "192162",
+            "displayName": "Antonio Sanabria"
+          }
+        },
+        {
+          "athlete": {
+            "id": "301516",
+            "displayName": "Damián Bobadilla"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:42:14Z",
+      "shootout": false
+    },
+    {
+      "id": "49662966",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 6196.0,
+        "displayValue": "104'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:46:34Z",
+      "shootout": false
+    },
+    {
+      "id": "49662968",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 6294.0,
+        "displayValue": "105'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:48:13Z",
+      "shootout": false
+    },
+    {
+      "id": "49663028",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match because of an injury Orlando Gill (Paraguay).",
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 6300.0,
+        "displayValue": "105'+5'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:52:28Z",
+      "shootout": false
+    },
+    {
+      "id": "49663026",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match (Germany).",
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 6300.0,
+        "displayValue": "105'+5'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:52:28Z",
+      "shootout": false
+    },
+    {
+      "id": "49663029",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 6300.0,
+        "displayValue": "105'+5'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:53:08Z",
+      "shootout": false
+    },
+    {
+      "id": "49663030",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 6300.0,
+        "displayValue": "105'+5'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:53:09Z",
+      "shootout": false
+    },
+    {
+      "id": "49663031",
+      "type": {
+        "id": "85",
+        "text": "Halftime Extra Time",
+        "type": "halftime-extra-time"
+      },
+      "period": {
+        "number": 3
+      },
+      "clock": {
+        "value": 6300.0,
+        "displayValue": "105'+5'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:53:16Z",
+      "shootout": false
+    },
+    {
+      "id": "49663045",
+      "type": {
+        "id": "86",
+        "text": "Start 2nd Half Extra Time",
+        "type": "start-2nd-half-extra-time"
+      },
+      "text": "Second Half Extra Time begins Germany 1, Paraguay 1.",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6300.0,
+        "displayValue": "105'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:55:20Z",
+      "shootout": false
+    },
+    {
+      "id": "49663051",
+      "type": {
+        "id": "94",
+        "text": "Yellow Card",
+        "type": "yellow-card"
+      },
+      "text": "Kai Havertz (Germany) is shown the yellow card for a bad foul.",
+      "shortText": "Kai Havertz Yellow Card",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6339.0,
+        "displayValue": "106'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "231182",
+            "displayName": "Kai Havertz"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:55:59Z",
+      "shootout": false
+    },
+    {
+      "id": "49663105",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Germany. Nadiem Amiri replaces Florian Wirtz.",
+      "shortText": "Nadiem Amiri Substitution",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6559.0,
+        "displayValue": "110'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "210818",
+            "displayName": "Nadiem Amiri"
+          }
+        },
+        {
+          "athlete": {
+            "id": "303748",
+            "displayName": "Florian Wirtz"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:59:39Z",
+      "shootout": false
+    },
+    {
+      "id": "49663106",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Germany. Malick Thiaw replaces Antonio Rüdiger.",
+      "shortText": "Malick Thiaw Substitution",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6560.0,
+        "displayValue": "110'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "303444",
+            "displayName": "Malick Thiaw"
+          }
+        },
+        {
+          "athlete": {
+            "id": "169438",
+            "displayName": "Antonio Rüdiger"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T22:59:40Z",
+      "shootout": false
+    },
+    {
+      "id": "49663178",
+      "type": {
+        "id": "94",
+        "text": "Yellow Card",
+        "type": "yellow-card"
+      },
+      "text": "Jamal Musiala (Germany) is shown the yellow card for a bad foul.",
+      "shortText": "Jamal Musiala Yellow Card",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6887.0,
+        "displayValue": "115'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "303821",
+            "displayName": "Jamal Musiala"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:05:07Z",
+      "shootout": false
+    },
+    {
+      "id": "49663180",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "text": "Delay in match because of an injury Matías Galarza (Paraguay).",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6935.0,
+        "displayValue": "116'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:05:56Z",
+      "shootout": false
+    },
+    {
+      "id": "49663179",
+      "type": {
+        "id": "129",
+        "text": "Start Delay",
+        "type": "start-delay"
+      },
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6935.0,
+        "displayValue": "116'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:05:56Z",
+      "shootout": false
+    },
+    {
+      "id": "49663181",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "text": "Delay over. They are ready to continue.",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6997.0,
+        "displayValue": "117'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:06:57Z",
+      "shootout": false
+    },
+    {
+      "id": "49663182",
+      "type": {
+        "id": "130",
+        "text": "End Delay",
+        "type": "end-delay"
+      },
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 6997.0,
+        "displayValue": "117'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "481",
+        "displayName": "Germany"
+      },
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:06:58Z",
+      "shootout": false
+    },
+    {
+      "id": "49663189",
+      "type": {
+        "id": "94",
+        "text": "Yellow Card",
+        "type": "yellow-card"
+      },
+      "text": "Matías Galarza (Paraguay) is shown the yellow card for a bad foul.",
+      "shortText": "Matías Galarza Yellow Card",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 7010.0,
+        "displayValue": "117'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "297328",
+            "displayName": "Matías Galarza"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:07:11Z",
+      "shootout": false
+    },
+    {
+      "id": "49663237",
+      "type": {
+        "id": "76",
+        "text": "Substitution",
+        "type": "substitution"
+      },
+      "text": "Substitution, Paraguay. Fabián Balbuena replaces Júnior Alonso.",
+      "shortText": "Fabián Balbuena Substitution",
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 7200.0,
+        "displayValue": "120'+2'"
+      },
+      "scoringPlay": false,
+      "team": {
+        "id": "210",
+        "displayName": "Paraguay"
+      },
+      "participants": [
+        {
+          "athlete": {
+            "id": "199101",
+            "displayName": "Fabián Balbuena"
+          }
+        },
+        {
+          "athlete": {
+            "id": "181657",
+            "displayName": "Júnior Alonso"
+          }
+        }
+      ],
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:11:46Z",
+      "shootout": false
+    },
+    {
+      "id": "49663247",
+      "type": {
+        "id": "87",
+        "text": "End Extra Time",
+        "type": "end-extra-time"
+      },
+      "period": {
+        "number": 4
+      },
+      "clock": {
+        "value": 7200.0,
+        "displayValue": "120'+3'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:12:27Z",
+      "shootout": false
+    },
+    {
+      "id": "49663248",
+      "type": {
+        "id": "88",
+        "text": "Start Shootout",
+        "type": "start-shootout"
+      },
+      "period": {
+        "number": 5
+      },
+      "clock": {
+        "value": 7200.0,
+        "displayValue": "120'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:16:29Z",
+      "shootout": false
+    },
+    {
+      "id": "49663261",
+      "type": {
+        "id": "89",
+        "text": "End Match",
+        "type": "end-match"
+      },
+      "period": {
+        "number": 5
+      },
+      "clock": {
+        "value": 7200.0,
+        "displayValue": "120'"
+      },
+      "scoringPlay": false,
+      "source": {
+        "id": "38",
+        "description": "SA.ENVOY"
+      },
+      "wallclock": "2026-06-29T23:28:52Z",
+      "shootout": false
+    }
+  ],
+  "leaders": [
+    {
+      "team": {
+        "id": "481",
+        "uid": "s:600~t:481",
+        "displayName": "Germany",
+        "abbreviation": "GER",
+        "links": [
+          {
+            "href": "https://www.espn.com/soccer/team/_/id/481/germany",
+            "text": "Clubhouse"
+          },
+          {
+            "href": "https://www.espn.com/soccer/team/fixtures/_/id/481/germany",
+            "text": "Fixtures"
+          }
+        ],
+        "logo": "https://a.espncdn.com/i/teamlogos/countries/500/ger.png",
+        "logos": [
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/countries/500/ger.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "default"
+            ],
+            "lastUpdated": "2023-10-25T16:19Z"
+          },
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/countries/500-dark/ger.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "dark"
+            ],
+            "lastUpdated": "2023-10-25T16:22Z"
+          }
+        ]
+      },
+      "leaders": [
+        {
+          "name": "totalShots",
+          "displayName": "Total Shots",
+          "leaders": [
+            {
+              "displayValue": "5",
+              "athlete": {
+                "id": "190161",
+                "uid": "s:600~a:190161",
+                "guid": "146a82b6-8066-3575-2972-c98d0d77d1ee",
+                "lastName": "Kimmich",
+                "fullName": "Joshua Kimmich",
+                "displayName": "Joshua Kimmich",
+                "shortName": "J. Kimmich",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/190161/joshua-kimmich",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "6",
+                "position": {
+                  "name": "Midfielder",
+                  "displayName": "Midfielder",
+                  "abbreviation": "M"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/190161/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/190161/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "totalShots",
+                  "displayName": "Shots",
+                  "shortDisplayName": "SHOT",
+                  "description": "The number of shots attempted.",
+                  "abbreviation": "SHOT",
+                  "value": 5.0,
+                  "displayValue": "5"
+                },
+                {
+                  "name": "shotsOnTarget",
+                  "displayName": "Shots On Goal",
+                  "shortDisplayName": "SOG",
+                  "description": "The number of shots that are on goal.",
+                  "abbreviation": "SOG",
+                  "value": 1.0,
+                  "displayValue": "1"
+                },
+                {
+                  "name": "expectedGoals",
+                  "displayName": "Expected Goals",
+                  "shortDisplayName": "xG",
+                  "description": "Total expected goals",
+                  "abbreviation": "xG",
+                  "value": 0.117,
+                  "displayValue": "0.12"
+                }
+              ],
+              "mainStat": {
+                "value": "5",
+                "label": "SHOT"
+              },
+              "summary": "1 SOG, 0.12 xG"
+            }
+          ],
+          "advantage": true
+        },
+        {
+          "name": "accuratePasses",
+          "displayName": "Accurate Passes",
+          "leaders": [
+            {
+              "displayValue": "128",
+              "athlete": {
+                "id": "190161",
+                "uid": "s:600~a:190161",
+                "guid": "146a82b6-8066-3575-2972-c98d0d77d1ee",
+                "lastName": "Kimmich",
+                "fullName": "Joshua Kimmich",
+                "displayName": "Joshua Kimmich",
+                "shortName": "J. Kimmich",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/190161/joshua-kimmich",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "6",
+                "position": {
+                  "name": "Midfielder",
+                  "displayName": "Midfielder",
+                  "abbreviation": "M"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/190161/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/190161/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "accuratePasses",
+                  "displayName": "Accurate Passes",
+                  "shortDisplayName": "ACPASS",
+                  "description": "The number of passes completed.",
+                  "abbreviation": "AC.PASS",
+                  "value": 128.0,
+                  "displayValue": "128"
+                },
+                {
+                  "name": "totalPasses",
+                  "displayName": "Passes",
+                  "shortDisplayName": "PASS",
+                  "description": "The number of passes attempted.",
+                  "abbreviation": "PASS",
+                  "value": 140.0,
+                  "displayValue": "140"
+                }
+              ],
+              "mainStat": {
+                "value": "128",
+                "label": "ACPASS"
+              },
+              "summary": "140 PASS"
+            }
+          ],
+          "advantage": true
+        },
+        {
+          "name": "defensiveInterventions",
+          "displayName": "Defensive Interventions",
+          "leaders": [
+            {
+              "displayValue": "12",
+              "athlete": {
+                "id": "169438",
+                "uid": "s:600~a:169438",
+                "guid": "d60eca55-042b-d9f3-3a3d-732470d919d5",
+                "lastName": "Rüdiger",
+                "fullName": "Antonio Rüdiger",
+                "displayName": "Antonio Rüdiger",
+                "shortName": "A. Rüdiger",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/169438/antonio-rudiger",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "2",
+                "position": {
+                  "name": "Defender",
+                  "displayName": "Defender",
+                  "abbreviation": "D"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/169438/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/169438/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "defensiveInterventions",
+                  "displayName": "Defensive Interventions",
+                  "shortDisplayName": "DINT",
+                  "description": "The sum of ball recoveries, won tackles, effective clearances, outfielder blocks, blocked crosses, and defensive third duels won.",
+                  "abbreviation": "DINT",
+                  "value": 12.0,
+                  "displayValue": "12"
+                },
+                {
+                  "name": "effectiveTackles",
+                  "displayName": "Tackles Won",
+                  "shortDisplayName": "TKL",
+                  "description": "The number of tackles where the player wins the ball.",
+                  "abbreviation": "TKL",
+                  "value": 0.0,
+                  "displayValue": "0"
+                },
+                {
+                  "name": "duelsWon",
+                  "displayName": "Duels Won",
+                  "shortDisplayName": "DUELW",
+                  "description": "Total number of duels for possession of the ball where possession was won (aerial won + ground duels won)",
+                  "abbreviation": "DUELW",
+                  "value": 4.0,
+                  "displayValue": "4"
+                }
+              ],
+              "mainStat": {
+                "value": "12",
+                "label": "DINT"
+              },
+              "summary": "0 TKL, 4 DUELW"
+            }
+          ]
+        },
+        {
+          "name": "saves",
+          "displayName": "Saves",
+          "leaders": [
+            {
+              "displayValue": "2",
+              "athlete": {
+                "id": "84774",
+                "uid": "s:600~a:84774",
+                "guid": "fac16cb2-0ac3-1dc1-fe5a-9773720be8c1",
+                "lastName": "Neuer",
+                "fullName": "Manuel Neuer",
+                "displayName": "Manuel Neuer",
+                "shortName": "M. Neuer",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/84774/manuel-neuer",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "1",
+                "position": {
+                  "name": "Goalkeeper",
+                  "displayName": "Goalkeeper",
+                  "abbreviation": "G"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/84774/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/84774/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "saves",
+                  "displayName": "Saves",
+                  "shortDisplayName": "SV",
+                  "description": "The number of times a goalkeeper makes a save.",
+                  "abbreviation": "SV",
+                  "value": 2.0,
+                  "displayValue": "2"
+                },
+                {
+                  "name": "shotsOnGoalAgainst",
+                  "displayName": "Shots On Goal Against",
+                  "shortDisplayName": "SOGA",
+                  "description": "The number of shots on goal the opposing team has had against this team",
+                  "abbreviation": "SOGA",
+                  "value": 3.0,
+                  "displayValue": "3"
+                },
+                {
+                  "name": "expectedGoalsConceded",
+                  "displayName": "Expected Goals Conceded",
+                  "shortDisplayName": "xGC",
+                  "description": "Total Expected Goals Against",
+                  "abbreviation": "xGC",
+                  "value": 0.354,
+                  "displayValue": "0.35"
+                }
+              ],
+              "mainStat": {
+                "value": "2",
+                "label": "SV"
+              },
+              "summary": "3 SOGA, 0.35 xGC"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "team": {
+        "id": "210",
+        "uid": "s:600~t:210",
+        "displayName": "Paraguay",
+        "abbreviation": "PAR",
+        "links": [
+          {
+            "href": "https://www.espn.com/soccer/team/_/id/210/paraguay",
+            "text": "Clubhouse"
+          },
+          {
+            "href": "https://www.espn.com/soccer/team/fixtures/_/id/210/paraguay",
+            "text": "Fixtures"
+          }
+        ],
+        "logo": "https://a.espncdn.com/i/teamlogos/countries/500/par.png",
+        "logos": [
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/countries/500/par.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "default"
+            ],
+            "lastUpdated": "2026-06-16T22:28Z"
+          },
+          {
+            "href": "https://a.espncdn.com/i/teamlogos/countries/500-dark/par.png",
+            "width": 500,
+            "height": 500,
+            "alt": "",
+            "rel": [
+              "full",
+              "dark"
+            ],
+            "lastUpdated": "2026-06-16T22:29Z"
+          }
+        ]
+      },
+      "leaders": [
+        {
+          "name": "totalShots",
+          "displayName": "Total Shots",
+          "leaders": [
+            {
+              "displayValue": "3",
+              "athlete": {
+                "id": "20975",
+                "uid": "s:600~a:20975",
+                "guid": "8115530e-c02c-c93b-c170-9f2233fab617",
+                "lastName": "Enciso",
+                "fullName": "Julio Enciso",
+                "displayName": "Julio Enciso",
+                "shortName": "J. Enciso",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/20975/julio-enciso",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "19",
+                "position": {
+                  "name": "Midfielder",
+                  "displayName": "Midfielder",
+                  "abbreviation": "M"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/20975/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/20975/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "totalShots",
+                  "displayName": "Shots",
+                  "shortDisplayName": "SHOT",
+                  "description": "The number of shots attempted.",
+                  "abbreviation": "SHOT",
+                  "value": 3.0,
+                  "displayValue": "3"
+                },
+                {
+                  "name": "shotsOnTarget",
+                  "displayName": "Shots On Goal",
+                  "shortDisplayName": "SOG",
+                  "description": "The number of shots that are on goal.",
+                  "abbreviation": "SOG",
+                  "value": 1.0,
+                  "displayValue": "1"
+                },
+                {
+                  "name": "expectedGoals",
+                  "displayName": "Expected Goals",
+                  "shortDisplayName": "xG",
+                  "description": "Total expected goals",
+                  "abbreviation": "xG",
+                  "value": 0.141,
+                  "displayValue": "0.14"
+                }
+              ],
+              "mainStat": {
+                "value": "3",
+                "label": "SHOT"
+              },
+              "summary": "1 SOG, 0.14 xG"
+            }
+          ]
+        },
+        {
+          "name": "accuratePasses",
+          "displayName": "Accurate Passes",
+          "leaders": [
+            {
+              "displayValue": "17",
+              "athlete": {
+                "id": "181657",
+                "uid": "s:600~a:181657",
+                "guid": "067b35c1-3f89-4eea-a14d-221eab158ccd",
+                "lastName": "Alonso",
+                "fullName": "Júnior Alonso",
+                "displayName": "Júnior Alonso",
+                "shortName": "J. Alonso",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/181657/junior-alonso",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "6",
+                "position": {
+                  "name": "Defender",
+                  "displayName": "Defender",
+                  "abbreviation": "D"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/181657/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/181657/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "accuratePasses",
+                  "displayName": "Accurate Passes",
+                  "shortDisplayName": "ACPASS",
+                  "description": "The number of passes completed.",
+                  "abbreviation": "AC.PASS",
+                  "value": 17.0,
+                  "displayValue": "17"
+                },
+                {
+                  "name": "totalPasses",
+                  "displayName": "Passes",
+                  "shortDisplayName": "PASS",
+                  "description": "The number of passes attempted.",
+                  "abbreviation": "PASS",
+                  "value": 25.0,
+                  "displayValue": "25"
+                }
+              ],
+              "mainStat": {
+                "value": "17",
+                "label": "ACPASS"
+              },
+              "summary": "25 PASS"
+            }
+          ]
+        },
+        {
+          "name": "defensiveInterventions",
+          "displayName": "Defensive Interventions",
+          "leaders": [
+            {
+              "displayValue": "26",
+              "athlete": {
+                "id": "227682",
+                "uid": "s:600~a:227682",
+                "guid": "60f9a179-d092-aa59-b557-79379c6c185e",
+                "lastName": "Canale",
+                "fullName": "José Canale",
+                "displayName": "José Canale",
+                "shortName": "J. Canale",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/227682/jose-canale",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "13",
+                "position": {
+                  "name": "Defender",
+                  "displayName": "Defender",
+                  "abbreviation": "D"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/227682/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/227682/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "defensiveInterventions",
+                  "displayName": "Defensive Interventions",
+                  "shortDisplayName": "DINT",
+                  "description": "The sum of ball recoveries, won tackles, effective clearances, outfielder blocks, blocked crosses, and defensive third duels won.",
+                  "abbreviation": "DINT",
+                  "value": 26.0,
+                  "displayValue": "26"
+                },
+                {
+                  "name": "effectiveTackles",
+                  "displayName": "Tackles Won",
+                  "shortDisplayName": "TKL",
+                  "description": "The number of tackles where the player wins the ball.",
+                  "abbreviation": "TKL",
+                  "value": 5.0,
+                  "displayValue": "5"
+                },
+                {
+                  "name": "duelsWon",
+                  "displayName": "Duels Won",
+                  "shortDisplayName": "DUELW",
+                  "description": "Total number of duels for possession of the ball where possession was won (aerial won + ground duels won)",
+                  "abbreviation": "DUELW",
+                  "value": 8.0,
+                  "displayValue": "8"
+                }
+              ],
+              "mainStat": {
+                "value": "26",
+                "label": "DINT"
+              },
+              "summary": "5 TKL, 8 DUELW"
+            }
+          ],
+          "advantage": true
+        },
+        {
+          "name": "saves",
+          "displayName": "Saves",
+          "leaders": [
+            {
+              "displayValue": "6",
+              "athlete": {
+                "id": "301648",
+                "uid": "s:600~a:301648",
+                "guid": "bea153b4-4a1b-32a8-b904-9f77c3b5b9a2",
+                "lastName": "Gill",
+                "fullName": "Orlando Gill",
+                "displayName": "Orlando Gill",
+                "shortName": "O. Gill",
+                "links": [
+                  {
+                    "rel": [
+                      "playercard",
+                      "desktop",
+                      "athlete"
+                    ],
+                    "href": "https://www.espn.com/soccer/player/_/id/301648/orlando-gill",
+                    "text": "Player Card"
+                  }
+                ],
+                "jersey": "12",
+                "position": {
+                  "name": "Goalkeeper",
+                  "displayName": "Goalkeeper",
+                  "abbreviation": "G"
+                },
+                "status": {
+                  "id": "1",
+                  "name": "Active",
+                  "type": "active",
+                  "abbreviation": "Active"
+                },
+                "jerseyImage": [
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/301648/jersey.png?darkMode=false",
+                    "rel": [
+                      "full",
+                      "default"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  },
+                  {
+                    "href": "https://stitcher.espn.com/sports/soccer/leagues/fifa.world/events/760489/athletes/301648/jersey.png?darkMode=true",
+                    "rel": [
+                      "full",
+                      "dark"
+                    ],
+                    "width": 1440,
+                    "height": 1440
+                  }
+                ]
+              },
+              "statistics": [
+                {
+                  "name": "saves",
+                  "displayName": "Saves",
+                  "shortDisplayName": "SV",
+                  "description": "The number of times a goalkeeper makes a save.",
+                  "abbreviation": "SV",
+                  "value": 6.0,
+                  "displayValue": "6"
+                },
+                {
+                  "name": "shotsOnGoalAgainst",
+                  "displayName": "Shots On Goal Against",
+                  "shortDisplayName": "SOGA",
+                  "description": "The number of shots on goal the opposing team has had against this team",
+                  "abbreviation": "SOGA",
+                  "value": 7.0,
+                  "displayValue": "7"
+                },
+                {
+                  "name": "expectedGoalsConceded",
+                  "displayName": "Expected Goals Conceded",
+                  "shortDisplayName": "xGC",
+                  "description": "Total Expected Goals Against",
+                  "abbreviation": "xGC",
+                  "value": 1.569,
+                  "displayValue": "1.57"
+                }
+              ],
+              "mainStat": {
+                "value": "6",
+                "label": "SV"
+              },
+              "summary": "7 SOGA, 1.57 xGC"
+            }
+          ],
+          "advantage": true
+        }
+      ]
+    }
+  ]
+}

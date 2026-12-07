@@ -7,7 +7,7 @@ use crate::feed::utc_date;
 use crate::feed::{LiveUpdate, NormalizedMatch, NormalizedTeam};
 use crate::types::{
     BoxScore, BracketRound, EventInfo, LeaderCard, LineRow, LineScore, MatchStatus, PlayerRow,
-    PlayerTable, Sport, StandingRow, StatPair, StreamView, stat_share,
+    PlayerTable, ScoreEvent, Sport, StandingRow, StatPair, StreamView, stat_share,
 };
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan};
@@ -15,6 +15,8 @@ use serde::Deserialize;
 use std::collections::HashSet;
 
 const BASE: &str = "https://statsapi.mlb.com/api/v1";
+/// The live feed only exists under v1.1.
+const FEED_BASE: &str = "https://statsapi.mlb.com/api/v1.1";
 
 #[derive(Deserialize)]
 struct ScheduleResp {
@@ -1198,9 +1200,73 @@ struct RawPerformer {
     player: RawPlayer,
 }
 
+/// The live feed, trimmed by `fields` to the state and the plays.
+#[derive(Deserialize, Default)]
+pub struct RawFeed {
+    #[serde(default, rename = "gameData")]
+    game_data: RawFeedGame,
+    #[serde(default, rename = "liveData")]
+    live_data: RawFeedLive,
+}
+
+#[derive(Deserialize, Default)]
+struct RawFeedGame {
+    #[serde(default)]
+    status: RawFeedStatus,
+}
+
+#[derive(Deserialize, Default)]
+struct RawFeedStatus {
+    #[serde(default, rename = "abstractGameState")]
+    abstract_game_state: String,
+}
+
+#[derive(Deserialize, Default)]
+struct RawFeedLive {
+    #[serde(default)]
+    plays: RawFeedPlays,
+}
+
+#[derive(Deserialize, Default)]
+struct RawFeedPlays {
+    #[serde(default, rename = "allPlays")]
+    all_plays: Vec<RawFeedPlay>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawFeedPlay {
+    #[serde(default)]
+    result: RawFeedResult,
+    #[serde(default)]
+    about: RawFeedAbout,
+}
+
+#[derive(Deserialize, Default)]
+struct RawFeedResult {
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Deserialize, Default)]
+struct RawFeedAbout {
+    #[serde(default)]
+    inning: u32,
+    /// "top" or "bottom".
+    #[serde(default, rename = "halfInning")]
+    half_inning: String,
+    #[serde(default, rename = "isScoringPlay")]
+    is_scoring_play: bool,
+}
+
+/// Whether the feed reports the game as over, so its plays can no longer change.
+#[must_use]
+pub fn feed_is_final(f: &RawFeed) -> bool {
+    f.game_data.status.abstract_game_state == "Final"
+}
+
 // ---- Fetch ----------------------------------------------------------------
 
-/// Fetch a game's linescore + boxscore (two keyless calls).
+/// Fetch a game's linescore, boxscore and scoring plays (three keyless calls).
 ///
 /// # Errors
 ///
@@ -1209,22 +1275,42 @@ struct RawPerformer {
 pub async fn fetch_box_score(
     client: &reqwest::Client,
     game_pk: i64,
-) -> Result<(RawLinescore, RawBoxscore), reqwest::Error> {
+) -> Result<(RawLinescore, RawBoxscore, RawFeed), reqwest::Error> {
+    fetch_box_score_at(client, game_pk, BASE, FEED_BASE).await
+}
+
+async fn fetch_box_score_at(
+    client: &reqwest::Client,
+    game_pk: i64,
+    base: &str,
+    feed_base: &str,
+) -> Result<(RawLinescore, RawBoxscore, RawFeed), reqwest::Error> {
+    // Read finality first. A final feed must not settle stats fetched before
+    // the last play.
+    let feed = client
+        .get(format!(
+            "{feed_base}/game/{game_pk}/feed/live?fields=gameData,status,abstractGameState,liveData,plays,allPlays,result,description,event,about,inning,halfInning,isScoringPlay,awayScore,homeScore"
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<RawFeed>()
+        .await?;
     let ls = client
-        .get(format!("{BASE}/game/{game_pk}/linescore"))
+        .get(format!("{base}/game/{game_pk}/linescore"))
         .send()
         .await?
         .error_for_status()?
         .json::<RawLinescore>()
         .await?;
     let bs = client
-        .get(format!("{BASE}/game/{game_pk}/boxscore"))
+        .get(format!("{base}/game/{game_pk}/boxscore"))
         .send()
         .await?
         .error_for_status()?
         .json::<RawBoxscore>()
         .await?;
-    Ok((ls, bs))
+    Ok((ls, bs, feed))
 }
 
 // ---- Normalizer helpers ---------------------------------------------------
@@ -1296,7 +1382,7 @@ fn pitching_table(t: &RawBsTeam) -> PlayerTable {
 // A flat procedure: long because it has many steps, not because it nests.
 // A reviewer is the right check on that, not a line count.
 #[allow(clippy::too_many_lines)]
-pub fn to_box_score(ls: &RawLinescore, bs: &RawBoxscore) -> BoxScore {
+pub fn to_box_score(ls: &RawLinescore, bs: &RawBoxscore, feed: &RawFeed) -> BoxScore {
     let (away, home) = (&bs.teams.away, &bs.teams.home);
 
     // Line score: runs per inning + R/H/E totals.
@@ -1339,6 +1425,7 @@ pub fn to_box_score(ls: &RawLinescore, bs: &RawBoxscore) -> BoxScore {
             total: ls.teams.home.runs.unwrap_or(0).to_string(),
         },
         totals,
+        regulation: 0,
     };
 
     // Team-stat comparison (lead bars on the counting stats).
@@ -1426,10 +1513,31 @@ pub fn to_box_score(ls: &RawLinescore, bs: &RawBoxscore) -> BoxScore {
         team_stats,
         leaders,
         player_tables,
-        timeline: Vec::new(),
+        timeline: scoring_plays(feed, &away.team.abbrev, &home.team.abbrev),
         games: Vec::new(),
         unavailable: false,
+        pending: false,
     }
+}
+
+/// One row per scoring play, in feed order, credited to the side at bat.
+fn scoring_plays(feed: &RawFeed, away: &str, home: &str) -> Vec<ScoreEvent> {
+    feed.live_data
+        .plays
+        .all_plays
+        .iter()
+        .filter(|p| p.about.is_scoring_play)
+        .map(|p| {
+            let top = p.about.half_inning == "top";
+            ScoreEvent {
+                segment: format!("{} {}", if top { "Top" } else { "Bot" }, p.about.inning),
+                clock: String::new(),
+                team: if top { away } else { home }.to_string(),
+                kind: "score".into(),
+                description: p.result.description.clone(),
+            }
+        })
+        .collect()
 }
 
 // ---- Tests ----------------------------------------------------------------
@@ -1439,12 +1547,45 @@ mod boxscore_tests {
     use super::*;
 
     #[test]
+    fn mlb_timeline_lists_the_scoring_plays() {
+        let ls: RawLinescore =
+            serde_json::from_str(include_str!("testdata/mlb_linescore_824819.json")).unwrap();
+        let bs: RawBoxscore =
+            serde_json::from_str(include_str!("testdata/mlb_boxscore_824819.json")).unwrap();
+        let feed: RawFeed =
+            serde_json::from_str(include_str!("testdata/mlb_feed_824819.json")).unwrap();
+        assert!(feed_is_final(&feed));
+        let out = to_box_score(&ls, &bs, &feed);
+        assert_eq!(out.timeline.len(), 8);
+        let (a, b) = (&out.timeline[0], &out.timeline[1]);
+        assert_eq!(
+            (a.segment.as_str(), a.team.as_str(), a.kind.as_str()),
+            ("Top 1", "CWS", "score")
+        );
+        assert_eq!(
+            a.description,
+            "Andrew Benintendi doubles (12) on a line drive to right fielder Leody Taveras. Kyle Teel scores."
+        );
+        assert_eq!((b.segment.as_str(), b.team.as_str()), ("Bot 1", "BAL"));
+        assert_eq!(out.timeline[7].segment, "Bot 5");
+    }
+
+    #[test]
+    fn feed_is_final_reads_the_abstract_state() {
+        let live: RawFeed =
+            serde_json::from_str(r#"{"gameData":{"status":{"abstractGameState":"Live"}}}"#)
+                .unwrap();
+        assert!(!feed_is_final(&live));
+        assert!(!feed_is_final(&RawFeed::default()));
+    }
+
+    #[test]
     fn mlb_to_box_score_maps_linescore_stats_and_players() {
         let ls: RawLinescore =
             serde_json::from_str(include_str!("testdata/mlb_linescore_824819.json")).unwrap();
         let bs: RawBoxscore =
             serde_json::from_str(include_str!("testdata/mlb_boxscore_824819.json")).unwrap();
-        let out = to_box_score(&ls, &bs);
+        let out = to_box_score(&ls, &bs, &RawFeed::default());
 
         let line = out.line.expect("line score");
         assert_eq!(line.segments.len(), 9, "nine innings");
@@ -1539,6 +1680,35 @@ mod tests {
                 u(849_823, MatchStatus::Live, 2, 1, "Bot 5th"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_game_ending_during_the_fetch_does_not_make_earlier_stats_final() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let requests = requests.clone();
+            async move {
+                let live = requests.fetch_add(1, Ordering::Relaxed) == 0;
+                let body = if uri.path().ends_with("/feed/live") {
+                    let status = if live { "Live" } else { "Final" };
+                    serde_json::json!({"gameData": {"status": {"abstractGameState": status}}})
+                } else {
+                    serde_json::json!({})
+                };
+                axum::Json(body)
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let (_, _, feed) = fetch_box_score_at(&reqwest::Client::new(), 42, &base, &base)
+            .await
+            .unwrap();
+        assert!(!feed_is_final(&feed));
     }
 
     #[tokio::test]

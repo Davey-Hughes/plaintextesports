@@ -149,6 +149,7 @@ pub async fn get_match_detail(
         );
         Ok(MatchDetail {
             found: true,
+            has_box_score: crate::cache::has_box_score(sport, &match_view.league),
             match_view: Some(match_view),
             streams,
             event,
@@ -221,13 +222,14 @@ pub async fn get_match_results(
             }
             _ => (None, false),
         };
-        // Traditional team sports: a finished game's shared box score.
+        // Traditional team sports: a finished or live game's shared box score.
+        let live = matches!(match_view.status, crate::types::MatchStatus::Live);
         let box_score = if sport.traditional()
             && !sport.single_entity()
-            && finished
+            && (finished || live)
             && crate::cache::has_box_score(sport, &match_view.league)
         {
-            Some(crate::cache::box_score(sport, &match_view.league, id).await)
+            Some(crate::cache::box_score(sport, id, &match_view.league, live).await)
         } else {
             None
         };

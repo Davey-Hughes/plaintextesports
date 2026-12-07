@@ -17,7 +17,7 @@
 
 use crate::feed::utc_date;
 use crate::feed::{NormalizedMatch, NormalizedTeam};
-use crate::http::USER_AGENT;
+use crate::http::{USER_AGENT, de_null_default};
 use crate::types::{MatchStatus, MotorStandingRow, MotorStandingTable, MotorStandings, Sport};
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -82,18 +82,6 @@ fn parse_date(d: &str) -> Option<Timestamp> {
 
 fn parse_dt(s: &str) -> Option<Timestamp> {
     s.parse().ok()
-}
-
-/// Deserialize a field the feed may send as JSON `null` (a DNS/DNF row's
-/// `stageTime`/`diffFirst`/`lapTime`, etc.) into `T::default()`. `#[serde(default)]`
-/// alone only covers an *absent* field; a present `null` would otherwise error and
-/// fail the whole array. Pair with `default` so absent fields still work too.
-fn de_null_default<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + serde::Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// A finishing position, blanking the literal string "null" some DNS/DNF rows

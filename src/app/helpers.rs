@@ -614,14 +614,58 @@ pub(crate) fn view_has_live(v: &ScheduleView) -> bool {
         .any(|m| m.status == MatchStatus::Live)
 }
 
+/// Whether the data on screen still has a live game after a load: what the
+/// loaded data says, or the answer `before` it when the load failed (or hasn't
+/// landed), so a transient error doesn't stop a live page's refresh.
+fn live_after_load<T>(
+    loaded: Option<&Result<T, ServerFnError>>,
+    is_live: fn(&T) -> bool,
+    before: bool,
+) -> bool {
+    match loaded {
+        Some(Ok(data)) => is_live(data),
+        _ => before,
+    }
+}
+
 /// Refetch a page's data periodically so a left-open tab stays current: every
 /// 15 s while `is_live` says a live game is on screen (the server's live fast
 /// lane refreshes those every ~10 s), and otherwise every 60 s when
-/// `idle_refresh` (the schedule pages) or not at all (a match page).
+/// `idle_refresh` (the schedule pages) or not at all (a match page). A load that
+/// fails keeps the previous answer to `is_live`, so a transient error doesn't
+/// stop the refresh; that holds for every caller. The page's scroll position is
+/// put back after each silent refresh, since the refreshed subtree replaces what
+/// was on screen.
 pub(crate) fn setup_autorefresh<T>(
     resource: Resource<Result<T, ServerFnError>>,
     is_live: fn(&T) -> bool,
     idle_refresh: bool,
+) where
+    T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
+{
+    autorefresh(resource, is_live, None, idle_refresh, true);
+}
+
+/// [`setup_autorefresh`] for a match page's results, whose sections re-render in
+/// place: no 60-s idle refresh, and no scroll save and restore around its loads,
+/// so a reader who scrolls while one is in flight isn't pulled back.
+pub(crate) fn setup_autorefresh_in_place<T>(
+    resource: Resource<Result<T, ServerFnError>>,
+    needs_refresh: Memo<bool>,
+) where
+    T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
+{
+    autorefresh(resource, |_| false, Some(needs_refresh), false, false);
+}
+
+/// The body of [`setup_autorefresh`]; `keep_scroll` puts the scroll position
+/// back after each silent refresh.
+fn autorefresh<T>(
+    resource: Resource<Result<T, ServerFnError>>,
+    is_live: fn(&T) -> bool,
+    needs_refresh: Option<Memo<bool>>,
+    idle_refresh: bool,
+    keep_scroll: bool,
 ) where
     T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
 {
@@ -633,17 +677,20 @@ pub(crate) fn setup_autorefresh<T>(
     // whenever the resource loads — the timer reads this rather than the
     // resource, since a resource read outside an effect warns in hydrate mode.
     let live = StoredValue::new(false);
-    // Save the scroll position, then refetch the schedule from the server (so the
-    // re-render doesn't jump the page). Shared by the 60s timer and the header's
-    // manual button — neither forces the *server* to re-poll its own source.
+    // Save the scroll position (with `keep_scroll`), then refetch the schedule from
+    // the server (so the re-render doesn't jump the page). Shared by the 60s timer
+    // and the header's manual button — neither forces the *server* to re-poll its
+    // own source.
     let refresh = move || {
         #[cfg(feature = "hydrate")]
         {
-            pending.set_value(web_sys::window().and_then(|w| w.scroll_y().ok()));
+            if keep_scroll {
+                pending.set_value(web_sys::window().and_then(|w| w.scroll_y().ok()));
+            }
             resource.refetch();
         }
         #[cfg(not(feature = "hydrate"))]
-        let _ = (pending, resource);
+        let _ = (pending, resource, keep_scroll);
     };
     Effect::new(move |_| {
         #[cfg(feature = "hydrate")]
@@ -653,9 +700,15 @@ pub(crate) fn setup_autorefresh<T>(
             // otherwise every 4th — the old 60 s — so an idle tab costs the same.
             let tick = StoredValue::new(0u32);
             let on_tick = move || {
-                let n = tick.get_value().wrapping_add(1);
+                // A tick already queued during navigation can outlive its page.
+                let Some(n) = tick.try_get_value() else {
+                    return;
+                };
+                let n = n.wrapping_add(1);
                 tick.set_value(n);
-                if live.get_value() || (idle_refresh && n.is_multiple_of(4)) {
+                if needs_refresh.map_or_else(|| live.get_value(), |m| m.get_untracked())
+                    || (idle_refresh && n.is_multiple_of(4))
+                {
                     refresh();
                 }
             };
@@ -665,7 +718,14 @@ pub(crate) fn setup_autorefresh<T>(
                 on_cleanup(move || handle.clear());
             }
         }
-        let _ = (resource, pending, refresh, live, idle_refresh);
+        let _ = (
+            resource,
+            pending,
+            refresh,
+            live,
+            needs_refresh,
+            idle_refresh,
+        );
     });
     // Manual refresh from the header button: a shared, incrementing trigger.
     if let Some(RefreshTrigger(trigger)) = use_context::<RefreshTrigger>() {
@@ -681,11 +741,10 @@ pub(crate) fn setup_autorefresh<T>(
     // the scroll back — only for the silent auto-refresh; user-driven refetches
     // leave `pending` unset.
     Effect::new(move |_| {
-        live.set_value(resource.with(|r| {
-            r.as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .is_some_and(is_live)
-        }));
+        if needs_refresh.is_some() {
+            return;
+        }
+        live.set_value(resource.with(|r| live_after_load(r.as_ref(), is_live, live.get_value())));
         #[cfg(feature = "hydrate")]
         if let Some(y) = pending.get_value() {
             pending.set_value(None);
@@ -794,6 +853,22 @@ pub(crate) fn icon_version() -> &'static str {
 #[cfg(not(feature = "ssr"))]
 pub(crate) fn icon_version() -> &'static str {
     ""
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_load_keeps_the_previous_live_answer() {
+        let is_live: fn(&bool) -> bool = |b| *b;
+        assert!(live_after_load(Some(&Ok(true)), is_live, false));
+        assert!(!live_after_load(Some(&Ok(false)), is_live, true));
+        let failed: Result<bool, ServerFnError> = Err(ServerFnError::new("blip"));
+        assert!(live_after_load(Some(&failed), is_live, true));
+        assert!(!live_after_load(Some(&failed), is_live, false));
+        assert!(!live_after_load(None, is_live, false));
+    }
 }
 
 #[cfg(all(test, feature = "ssr"))]

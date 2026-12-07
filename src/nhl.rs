@@ -705,6 +705,14 @@ pub struct RawLanding {
     home_team: RawNhlTeam,
     #[serde(default)]
     summary: RawSummary,
+    #[serde(default, rename = "gameState")]
+    game_state: String,
+}
+
+/// True once the landing document is the game's final record.
+#[must_use]
+pub fn landing_is_final(l: &RawLanding) -> bool {
+    matches!(l.game_state.as_str(), "OFF" | "FINAL")
 }
 #[derive(Deserialize, Default)]
 struct RawNhlTeam {
@@ -737,6 +745,8 @@ impl RawNhlTeam {
 struct RawSummary {
     #[serde(default)]
     scoring: Vec<RawScoringPeriod>,
+    #[serde(default)]
+    penalties: Vec<RawPenaltyPeriod>,
     #[serde(default, rename = "threeStars")]
     three_stars: Vec<RawStar>,
 }
@@ -746,6 +756,33 @@ struct RawScoringPeriod {
     period: PeriodDescriptor,
     #[serde(default)]
     goals: Vec<RawGoal>,
+}
+#[derive(Deserialize, Default)]
+struct RawPenaltyPeriod {
+    #[serde(default, rename = "periodDescriptor")]
+    period: PeriodDescriptor,
+    #[serde(default)]
+    penalties: Vec<RawPenalty>,
+}
+#[derive(Deserialize, Default)]
+struct RawPenalty {
+    #[serde(default, rename = "timeInPeriod")]
+    time_in_period: String,
+    #[serde(default)]
+    duration: i64,
+    #[serde(default, rename = "descKey")]
+    desc_key: String,
+    #[serde(default, rename = "teamAbbrev")]
+    team_abbrev: TeamAbbrev,
+    #[serde(default, rename = "committedByPlayer")]
+    committed_by: Option<RawPenaltyPlayer>,
+}
+#[derive(Deserialize, Default)]
+struct RawPenaltyPlayer {
+    #[serde(default, rename = "firstName")]
+    first_name: NameDefault,
+    #[serde(default, rename = "lastName")]
+    last_name: NameDefault,
 }
 #[derive(Deserialize, Default)]
 struct RawGoal {
@@ -955,6 +992,12 @@ fn period_label(p: &PeriodDescriptor) -> String {
     }
 }
 
+/// "MM:SS" as seconds; an unparseable clock sorts first.
+fn clock_secs(clock: &str) -> i64 {
+    let (m, s) = clock.split_once(':').unwrap_or(("0", "0"));
+    m.parse::<i64>().unwrap_or(0) * 60 + s.parse::<i64>().unwrap_or(0)
+}
+
 fn skater_table(abbrev: &str, team: &RawPbgTeam) -> PlayerTable {
     let rows = team
         .forwards
@@ -1065,6 +1108,7 @@ pub fn to_box_score(landing: &RawLanding, rr: &RawRightRail, bs: &RawNhlBox) -> 
             total: hm.score.to_string(),
         },
         totals,
+        regulation: 0,
     };
 
     // Team stats comparison.
@@ -1137,35 +1181,64 @@ pub fn to_box_score(landing: &RawLanding, rr: &RawRightRail, bs: &RawNhlBox) -> 
         goalie_table(&hm.abbrev, &bs.players.home),
     ];
 
-    // Goals timeline.
-    let timeline = landing
-        .summary
-        .scoring
-        .iter()
-        .flat_map(|per| {
-            let seg = period_label(&per.period);
-            per.goals.iter().map(move |g| {
-                let scorer = format!("{} {}", g.first_name.default, g.last_name.default);
-                let assists: Vec<String> = g
-                    .assists
-                    .iter()
-                    .map(|a| format!("{} {}", a.first_name.default, a.last_name.default))
-                    .collect();
-                let desc = if assists.is_empty() {
-                    format!("{scorer} ({})", g.strength)
-                } else {
-                    format!("{scorer} ({}) — {}", g.strength, assists.join(", "))
-                };
+    // Goals and penalties in one list, by period then clock; a goal sorts ahead of
+    // a penalty at the same instant.
+    let mut keyed: Vec<((i64, i64, u8), ScoreEvent)> = Vec::new();
+    for per in &landing.summary.scoring {
+        let seg = period_label(&per.period);
+        for g in &per.goals {
+            let assists: Vec<String> = g
+                .assists
+                .iter()
+                .map(|a| format!("{} {}", a.first_name.default, a.last_name.default))
+                .collect();
+            let tail = match assists.len() {
+                0 => String::new(),
+                1 => format!(", assist {}", assists[0]),
+                _ => format!(", assists {}", assists.join(", ")),
+            };
+            let desc = format!(
+                "Goal: {} {} ({}){tail}",
+                g.first_name.default, g.last_name.default, g.strength
+            );
+            keyed.push((
+                (per.period.number, clock_secs(&g.time_in_period), 0),
                 ScoreEvent {
                     segment: seg.clone(),
                     clock: g.time_in_period.clone(),
                     team: g.team_abbrev.default.clone(),
                     kind: "goal".into(),
                     description: desc,
-                }
-            })
-        })
-        .collect();
+                },
+            ));
+        }
+    }
+    for per in &landing.summary.penalties {
+        let seg = period_label(&per.period);
+        for p in &per.penalties {
+            let who = p.committed_by.as_ref().map_or(String::new(), |w| {
+                format!(" {} {},", w.first_name.default, w.last_name.default)
+            });
+            let mins = if p.duration > 0 {
+                format!(", {} min", p.duration)
+            } else {
+                String::new()
+            };
+            let desc = format!("Penalty:{who} {}{mins}", p.desc_key.replace('-', " "));
+            keyed.push((
+                (per.period.number, clock_secs(&p.time_in_period), 1),
+                ScoreEvent {
+                    segment: seg.clone(),
+                    clock: p.time_in_period.clone(),
+                    team: p.team_abbrev.default.clone(),
+                    kind: "penalty".into(),
+                    description: desc,
+                },
+            ));
+        }
+    }
+    keyed.sort_by_key(|(k, _)| *k);
+    let timeline = keyed.into_iter().map(|(_, e)| e).collect();
 
     BoxScore {
         line: Some(line),
@@ -1175,6 +1248,7 @@ pub fn to_box_score(landing: &RawLanding, rr: &RawRightRail, bs: &RawNhlBox) -> 
         timeline,
         games: Vec::new(),
         unavailable: false,
+        pending: false,
     }
 }
 
@@ -1272,6 +1346,77 @@ mod boxscore_tests {
         // Goals timeline populated for a finished game.
         assert!(!out.timeline.is_empty(), "scoring timeline populated");
         assert!(!out.unavailable);
+    }
+
+    #[test]
+    fn nhl_timeline_merges_goals_and_penalties_in_order() {
+        let landing: RawLanding =
+            serde_json::from_str(include_str!("testdata/nhl_landing_2025021301.json")).unwrap();
+        let out = to_box_score(&landing, &RawRightRail::default(), &RawNhlBox::default());
+        let rows: Vec<(&str, &str, &str, &str)> = out
+            .timeline
+            .iter()
+            .map(|e| {
+                (
+                    e.segment.as_str(),
+                    e.clock.as_str(),
+                    e.team.as_str(),
+                    e.kind.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows.len(),
+            13,
+            "7 goals (one in the shootout) and 6 penalties"
+        );
+        assert_eq!(rows[0], ("1", "02:19", "DAL", "goal"));
+        assert_eq!(rows[1], ("1", "09:08", "DAL", "penalty"));
+        assert_eq!(rows[4], ("2", "02:24", "BUF", "penalty"));
+        assert_eq!(rows[11], ("OT", "02:36", "DAL", "penalty"));
+        assert_eq!(rows[12], ("SO", "00:00", "DAL", "goal"));
+        assert_eq!(
+            out.timeline[0].description,
+            "Goal: Mavrik Bourque (ev), assists Esa Lindell, Ilya Lyubushkin"
+        );
+        assert_eq!(
+            out.timeline[1].description,
+            "Penalty: Radek Faksa, high sticking, 2 min"
+        );
+        assert_eq!(
+            out.timeline[10].description,
+            "Penalty: Conor Timmins, delaying game puck over glass, 2 min"
+        );
+        assert_eq!(
+            out.timeline[5].description,
+            "Goal: Zach Benson (sh), assist Tyson Kozak"
+        );
+    }
+
+    #[test]
+    fn a_penalty_without_a_player_names_only_the_infraction() {
+        let landing: RawLanding = serde_json::from_str(
+            r#"{"summary":{"penalties":[{"periodDescriptor":{"number":2,"periodType":"REG"},
+                "penalties":[{"timeInPeriod":"05:00","duration":2,"descKey":"too-many-men-on-the-ice",
+                "teamAbbrev":{"default":"NYI"}}]}]}}"#,
+        )
+        .unwrap();
+        let out = to_box_score(&landing, &RawRightRail::default(), &RawNhlBox::default());
+        assert_eq!(
+            out.timeline[0].description,
+            "Penalty: too many men on the ice, 2 min"
+        );
+    }
+
+    #[test]
+    fn landing_is_final_reads_the_game_state() {
+        let final_: RawLanding =
+            serde_json::from_str(include_str!("testdata/nhl_landing_2025021301.json")).unwrap();
+        assert!(landing_is_final(&final_));
+        let live: RawLanding = serde_json::from_str(r#"{"gameState":"LIVE"}"#).unwrap();
+        assert!(!landing_is_final(&live));
+        let crit: RawLanding = serde_json::from_str(r#"{"gameState":"CRIT"}"#).unwrap();
+        assert!(!landing_is_final(&crit));
     }
 }
 

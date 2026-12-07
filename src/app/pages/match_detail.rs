@@ -11,8 +11,8 @@ use leptos_router::params::Params;
 pub(crate) struct DetailParams {
     /// The sport slug segment, e.g. `"mlb"` (see [`crate::types::match_path`]).
     sport: String,
-    /// The source match id segment; joined with `sport` into a `match_uid`.
-    id: String,
+    /// The source match id segment.
+    id: i64,
 }
 
 /// A Grand Prix's results — each finished session's full finishing order, each
@@ -192,6 +192,55 @@ pub(crate) fn MotorResultsView(results: Vec<MotorResult>, key_prefix: String) ->
     }
 }
 
+/// A results load: the match uid it was for, and what came back.
+type ResultsLoad = Result<(String, MatchResults), ServerFnError>;
+
+/// The last good results load, as `(uid it was for, results)`, once another
+/// load lands: a good load replaces it; a failed one keeps it, so a blip doesn't
+/// blank the sections that render from it.
+fn after_load(
+    last: Option<(String, MatchResults)>,
+    loaded: Option<ResultsLoad>,
+) -> Option<(String, MatchResults)> {
+    match loaded {
+        Some(Ok(load)) => Some(load),
+        _ => last,
+    }
+}
+
+/// The results to render for the match on screen: the last good load, only if
+/// it was for that match, so another match's results never show.
+fn results_for(last: Option<&(String, MatchResults)>, uid: &str) -> Option<MatchResults> {
+    last.filter(|(u, _)| u == uid).map(|(_, r)| r.clone())
+}
+
+/// What a match page's results-driven sections (the F1/motor results and the
+/// game stats) render from. Once the match on screen has a good load they read
+/// `shown`, which never suspends, so rebuilding [`detail_view`] on each live
+/// tick leaves them in place whatever the resource is doing. Before that (the
+/// server's render, a match's first load) they read the resource inside a
+/// `Transition` with [`PageResults::first_load`].
+#[derive(Clone, Copy)]
+pub(crate) struct PageResults {
+    resource: Resource<ResultsLoad>,
+    last_good: RwSignal<Option<(String, MatchResults)>>,
+}
+
+impl PageResults {
+    fn shown(self, uid: &str) -> Option<MatchResults> {
+        self.last_good.with(|last| results_for(last.as_ref(), uid))
+    }
+
+    /// The results of the first load for the match on screen. It reads the
+    /// resource, so call it inside a `Transition`.
+    fn first_load(self, uid: &str) -> Option<MatchResults> {
+        self.resource.with(|r| match r {
+            Some(Ok((loaded_uid, results))) if loaded_uid == uid => Some(results.clone()),
+            _ => None,
+        })
+    }
+}
+
 /// Whether the page's match is live — the page refetches every 15 s while it is.
 fn match_is_live(d: &MatchDetail) -> bool {
     d.match_view
@@ -202,28 +251,75 @@ fn match_is_live(d: &MatchDetail) -> bool {
 #[component]
 pub(crate) fn MatchDetailPage() -> impl IntoView {
     let params = use_params::<DetailParams>();
-    // The route splits the uid into `/match/{sport}/{id}`; rejoin into the
-    // internal `"{sport}-{id}"` key the server (and reveal sets) expect.
-    let uid = move || {
+    // Use the same uid as the rendered detail, including on older `/match/f1/`
+    // links whose route sport differs from the canonical slug.
+    let uid = Memo::new(move |_| {
         params
             .get()
             .ok()
-            .map_or_default(|p| format!("{}-{}", p.sport, p.id))
-    };
+            .and_then(|p| Sport::from_filter(&p.sport).map(|sport| match_uid(sport, p.id)))
+            .unwrap_or_default()
+    });
     let hour24 = use_context::<RwSignal<bool>>().expect("hour24 context");
     let tz = use_context::<RwSignal<String>>().expect("tz context");
     let detail = Resource::new(
-        move || (uid(), tz.get(), hour24.get()),
+        move || (uid.get(), tz.get(), hour24.get()),
         |(uid, tz, h)| async move { get_match_detail(uid, tz, h).await },
     );
     // A live match refetches every 15 s; anything else stays put, as before.
     setup_autorefresh(detail, match_is_live, false);
+    let last_detail = RwSignal::new(None);
+    Effect::new(move |_| {
+        if let Some(Ok(d)) = detail.get() {
+            last_detail.set(d.found.then_some(d));
+        }
+    });
     // The on-demand results load on their own resource so a slow (or 500ing)
-    // upstream never delays the header — see `detail_view`.
-    let results = Resource::new(
-        move || (uid(), tz.get(), hour24.get()),
-        |(uid, tz, h)| async move { get_match_results(uid, tz, h).await.unwrap_or_default() },
+    // upstream never delays the header — see `detail_view`. Each load carries the
+    // uid it was for.
+    let resource = Resource::new(
+        move || (uid.get(), tz.get(), hour24.get()),
+        |(uid, tz, h)| async move {
+            get_match_results(uid.clone(), tz, h)
+                .await
+                .map(|r| (uid, r))
+        },
     );
+    // The last good load, kept on the client only: the server renders the first
+    // load through a `Transition` (see `PageResults`).
+    let last_good = RwSignal::new(None);
+    Effect::new(move |_| {
+        let loaded = resource.get();
+        last_good.update(|last| *last = after_load(last.take(), loaded));
+    });
+    let results = PageResults {
+        resource,
+        last_good,
+    };
+    // The detail tells us to retry even if the first results request failed
+    // or saw the match as upcoming. Only the feed can settle a loaded box score.
+    let needs_refresh = Memo::new(move |_| {
+        uid.with(|uid| {
+            let pending = last_good.with(|r| match r {
+                Some((loaded_uid, r)) if loaded_uid == uid => {
+                    r.box_score.as_ref().map(|b| b.pending)
+                }
+                _ => None,
+            });
+            pending.unwrap_or_else(|| {
+                last_detail.with(|d| {
+                    d.as_ref().is_some_and(|d: &MatchDetail| {
+                        d.has_box_score
+                            && d.match_view.as_ref().is_some_and(|m| {
+                                matches!(m.status, MatchStatus::Live | MatchStatus::Finished)
+                                    && m.uid() == *uid
+                            })
+                    })
+                })
+            })
+        })
+    });
+    setup_autorefresh_in_place(resource, needs_refresh);
     view! {
         // Transition, not Suspense: the resource is keyed on tz/hour24, so toggling
         // the timezone or 12/24h clock while reading a match refetches in place —
@@ -232,9 +328,21 @@ pub(crate) fn MatchDetailPage() -> impl IntoView {
             {move || {
                 detail
                     .get()
-                    .map(|res| match res {
-                        Ok(d) if d.found => detail_view(d, results).into_any(),
-                        _ => view! { <p class="empty">"Match not found."</p> }.into_any(),
+                    .map(|res| {
+                        let shown = match res {
+                            Ok(d) => d.found.then_some(d),
+                            Err(_) => uid.with_untracked(|uid| {
+                                last_detail.with_untracked(|d| {
+                                    d.as_ref()
+                                        .filter(|d| d.match_view.as_ref().is_some_and(|m| m.uid() == *uid))
+                                        .cloned()
+                                })
+                            }),
+                        };
+                        shown.map_or_else(
+                            || view! { <p class="empty">"Match not found."</p> }.into_any(),
+                            |d| detail_view(d, results).into_any(),
+                        )
                     })
             }}
         </Transition>
@@ -245,9 +353,10 @@ pub(crate) fn MatchDetailPage() -> impl IntoView {
 // components whose only job is to make this number smaller, which moves the
 // markup somewhere else rather than simplifying it.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn detail_view(d: MatchDetail, results: Resource<MatchResults>) -> impl IntoView {
+pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView {
     let MatchDetail {
         match_view,
+        has_box_score,
         streams,
         event,
         stages,
@@ -351,6 +460,11 @@ pub(crate) fn detail_view(d: MatchDetail, results: Resource<MatchResults>) -> im
     };
 
     let muid = m.uid();
+    let motor_uid = muid.clone();
+    let is_live = m.status == MatchStatus::Live;
+    let live_box_score = is_live && has_box_score;
+    let box_score_expected =
+        has_box_score && matches!(m.status, MatchStatus::Live | MatchStatus::Finished);
     // Esports stream handling (call the live-stream enrichment resource + render
     // url-derived stream rows) — TFT joins CS2/LoL here: its CompeteTFT streams
     // enrich with Twitch/YouTube viewers the same way (co-stream discovery stays
@@ -586,46 +700,33 @@ pub(crate) fn detail_view(d: MatchDetail, results: Resource<MatchResults>) -> im
             // 500ing upstream never delays the title/meta. F1 → that session's
             // finishing order; WRC/WEC/MotoGP → its classification; a finished
             // result-bearing session with nothing to show → "results not available".
-            // Spoiler-gated; absent for upcoming / non-result sessions.
+            // Spoiler-gated; absent for upcoming / non-result sessions. Rendered from
+            // the last good load once there is one (see `PageResults`).
             {move || {
-                let motor_key = motor_reveal_key.clone();
-                view! {
-                    // Transition, not Suspense: `results` is keyed on tz/hour24 too,
-                    // so a clock/timezone toggle refetches it in place — keep the
-                    // results section visible rather than flashing its loading state.
-                    <Transition fallback=|| {
-                        view! {
-                            <section class="detail-section">
-                                <p class="loading">"loading…"</p>
-                            </section>
-                        }
-                    }>
-                        {move || {
-                            let motor_key = motor_key.clone();
-                            results
-                                .get()
-                                .map(move |r| {
-                                    let result_view = if let Some(fr) = r.f1_result {
-                                        view! { <F1Results results=vec![fr] season=f1_season round=f1_round /> }
-                                            .into_any()
-                                    } else if let Some(mr) = r.motor_result {
-                                        view! { <MotorResultsView results=vec![mr] key_prefix=motor_key.clone() /> }
-                                            .into_any()
-                                    } else if r.unavailable {
-                                        view! {
-                                            <section class="detail-section">
-                                                <h2 class="section-title f1-results-title">"Results"</h2>
-                                                <p class="empty">"results not available"</p>
-                                            </section>
-                                        }
-                                            .into_any()
-                                    } else {
-                                        ().into_any()
-                                    };
-                                    result_view
-                                })
-                        }}
-                    </Transition>
+                if let Some(r) = results.shown(&motor_uid) {
+                    results_section(r, f1_season, f1_round, motor_reveal_key.clone())
+                } else {
+                    let motor_key = motor_reveal_key.clone();
+                    let uid = motor_uid.clone();
+                    view! {
+                        // Transition, not Suspense, for the first load only: once there is
+                        // a copy, `results.shown` above renders it through a clock/timezone
+                        // toggle's refetch, so the loading state never flashes again.
+                        <Transition fallback=|| {
+                            view! {
+                                <section class="detail-section">
+                                    <p class="loading">"loading…"</p>
+                                </section>
+                            }
+                        }>
+                            {move || {
+                                results
+                                    .first_load(&uid)
+                                    .map(|r| results_section(r, f1_season, f1_round, motor_key.clone()))
+                            }}
+                        </Transition>
+                    }
+                    .into_any()
                 }
             }}
             // MLB series between the two teams. Each sport row reveals on its own
@@ -671,17 +772,66 @@ pub(crate) fn detail_view(d: MatchDetail, results: Resource<MatchResults>) -> im
             {(!stages.is_empty()).then(|| view! { <EventStages stages=stages /> })}
             // Game stats (box score) — shown automatically, below the standings. On
             // its own resource (like the results above) so a slow MLB API never
-            // blocks the header; a tz/hour24 toggle refetches it in place.
-            <Transition>
-                {move || {
-                    results
-                        .get()
-                        .and_then(|r| r.box_score)
-                        .map(|bs| view! { <BoxScoreView box_score=bs key=muid.clone() /> })
-                }}
-            </Transition>
+            // blocks the header; a tz/hour24 toggle refetches it in place. Rendered
+            // from the last good load once there is one, so neither a detail rebuild
+            // nor a failed refetch takes it off the page.
+            {move || {
+                let shown = results.shown(&muid);
+                if shown.is_some() || live_box_score {
+                    game_stats(shown, muid.clone(), is_live, box_score_expected).into_any()
+                } else {
+                    let key = muid.clone();
+                    let fallback_key = key.clone();
+                    view! {
+                        <Transition fallback=move || game_stats(None, fallback_key.clone(), false, box_score_expected)>
+                            {move || {
+                                game_stats(results.first_load(&key), key.clone(), false, box_score_expected)
+                            }}
+                        </Transition>
+                    }
+                    .into_any()
+                }
+            }}
         </article>
     }
+}
+
+/// The results section for a session that has one: an F1 session's finishing
+/// order, a WRC stage's or MotoGP/WEC session's classification, or a note that a
+/// finished session's results aren't available. Nothing otherwise.
+fn results_section(r: MatchResults, season: i64, round: i64, motor_key: String) -> AnyView {
+    if let Some(fr) = r.f1_result {
+        view! { <F1Results results=vec![fr] season=season round=round /> }.into_any()
+    } else if let Some(mr) = r.motor_result {
+        view! { <MotorResultsView results=vec![mr] key_prefix=motor_key /> }.into_any()
+    } else if r.unavailable {
+        view! {
+            <section class="detail-section">
+                <h2 class="section-title f1-results-title">"Results"</h2>
+                <p class="empty">"results not available"</p>
+            </section>
+        }
+        .into_any()
+    } else {
+        ().into_any()
+    }
+}
+
+/// Keep the header visible while a supported game awaits its first box score.
+fn game_stats(
+    r: Option<MatchResults>,
+    key: String,
+    live: bool,
+    expected: bool,
+) -> Option<impl IntoView> {
+    r.and_then(|r| r.box_score)
+        .or_else(|| {
+            expected.then(|| BoxScore {
+                pending: true,
+                ..Default::default()
+            })
+        })
+        .map(|bs| view! { <BoxScoreView box_score=bs key=key live=live /> })
 }
 
 /// Split a stream URL into a friendly (site, channel), e.g.
@@ -1079,6 +1229,59 @@ pub(crate) fn SeriesRow(game: SeriesGame) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Results carrying a box score, told apart by its pending flag.
+    fn with_box_score(pending: bool) -> MatchResults {
+        MatchResults {
+            box_score: Some(BoxScore {
+                pending,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_failed_refetch_keeps_the_last_good_box_score() {
+        let good = |uid: &str| Some(Ok((uid.to_string(), with_box_score(true))));
+        let blip = || Some(Err(ServerFnError::new("blip")));
+        let mut last = after_load(None, None);
+        assert_eq!(results_for(last.as_ref(), "nhl-1"), None);
+        last = after_load(last, good("nhl-1"));
+        assert_eq!(
+            results_for(last.as_ref(), "nhl-1"),
+            Some(with_box_score(true))
+        );
+        // A failed refetch keeps the last good load for the same match...
+        last = after_load(last, blip());
+        assert_eq!(
+            results_for(last.as_ref(), "nhl-1"),
+            Some(with_box_score(true))
+        );
+        // ...and never shows it for another match.
+        assert_eq!(results_for(last.as_ref(), "nhl-2"), None);
+        // A good load without a box score replaces it.
+        last = after_load(last, Some(Ok(("nhl-1".into(), MatchResults::default()))));
+        last = after_load(last, blip());
+        assert_eq!(
+            results_for(last.as_ref(), "nhl-1"),
+            Some(MatchResults::default())
+        );
+    }
+
+    #[test]
+    fn a_load_counts_only_for_the_match_it_was_for() {
+        // The page has moved on to nhl-2 while the resource still holds nhl-1's
+        // load: nothing shows for nhl-2 until its own load lands.
+        let last = after_load(None, Some(Ok(("nhl-1".into(), with_box_score(false)))));
+        assert_eq!(results_for(last.as_ref(), "nhl-2"), None);
+        let last = after_load(last, Some(Ok(("nhl-2".into(), with_box_score(true)))));
+        assert_eq!(
+            results_for(last.as_ref(), "nhl-2"),
+            Some(with_box_score(true))
+        );
+        assert_eq!(results_for(last.as_ref(), "nhl-1"), None);
+    }
 
     #[test]
     fn fmt_viewers_humanizes() {

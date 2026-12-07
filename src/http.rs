@@ -9,6 +9,24 @@
 pub const USER_AGENT: &str =
     "plaintextesports/0.1 (https://github.com/ralphpotato/plaintextesports; ralphpotato@gmail.com)";
 
+/// Deserialize a field the feed may send as JSON `null` (a DNS/DNF row's
+/// `stageTime`, a soccer box score's `players`, etc.) into `T::default()`.
+/// `#[serde(default)]` alone only covers an *absent* field; a present `null`
+/// would otherwise error and fail the whole document. Pair with `default` so
+/// absent fields still work too.
+///
+/// # Errors
+///
+/// Returns the deserializer's error when the value is present but not a `T`.
+pub fn de_null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    use serde::Deserialize as _;
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 /// Boxed, thread-safe error returned by the network/IO helpers across the feed
 /// and push modules.
 pub type DynError = Box<dyn std::error::Error + Send + Sync>;

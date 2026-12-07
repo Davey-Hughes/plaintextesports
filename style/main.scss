@@ -3612,6 +3612,10 @@ a.bk-team-link {
   // so revealing fills them in with zero layout shift.
   .boxscore-body:not(.revealed) .bx-spoiler,
   .boxscore-body:not(.revealed) .cmp-bar { visibility: hidden; }
+  // display:none, not visibility: a hidden column must not take space, since its
+  // presence would say the game went past regulation (padding is the reverse).
+  .boxscore-body:not(.revealed) .ls-extra,
+  .boxscore-body.revealed .ls-pad { display: none; }
 
   .ls-wrap, .ps-wrap { overflow-x: auto; }
   table.linescore, table.player-stats { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
@@ -3651,6 +3655,7 @@ a.bk-team-link {
   .tl-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
   .tl-row { display: grid; grid-template-columns: 4rem 3rem 1fr; gap: 0.5rem; }
   .tl-when { opacity: 0.6; }
+  .boxscore-empty { color: var(--muted); margin: 0; }
   .player-tables { display: flex; flex-direction: column; gap: 0.75rem; }
   // A rule between one team's tables (batting + pitching) and the next team's.
   .boxscore-team-sep { border: none; border-top: 1px solid var(--border, #333); margin: 0.15rem 0; width: 100%; }
