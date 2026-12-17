@@ -38,7 +38,7 @@ data/
 
 # Ephemeral, feature-building docs (plans/specs/scratch from the dev workflow).
 # Keep these local — don't commit them. Real setup/usage docs live in README.md and docs/.
-# See CLAUDE.md.
+# See AGENTS.md.
 /docs/superpowers/
 
 # dhat allocation profiler output (written by examples/alloc_profile.rs).
