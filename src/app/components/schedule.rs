@@ -1378,13 +1378,14 @@ pub(crate) fn UpNextBar(day: DayGroup) -> impl IntoView {
 ///
 /// Only claims a window when one exists. The home/day views are always windowed,
 /// and a detail page (event or team) is windowed only when `schedule_needs_window`
-/// caps its horizon — traditional team sports play often enough to need it, while
-/// an esports/F1 page shows its whole history. Saying "in this window" on an
-/// unwindowed page names a filter that isn't running and implies the earlier/later
-/// controls would help, when the real cause is that nothing matched the page at
-/// all. "tier-1" is an esports framing, so it's reserved for where the tier filter
-/// actually runs (the traditional leagues already imply their scope, and detail
-/// pages aren't tier-filtered).
+/// applies — traditional team-sport event pages cap both ends and team pages hide
+/// past days behind [`EarlierControl`], while an esports/motorsport page shows its
+/// whole history. Saying "in this window" on an unwindowed page names a filter
+/// that isn't running and implies [`EarlierControl`]/[`LaterControl`] would help,
+/// when the real cause is that nothing matched the page at all. "tier-1" is an
+/// esports framing, so it's reserved for where the tier filter actually runs (the
+/// traditional leagues already imply their scope, and detail pages aren't
+/// tier-filtered).
 fn empty_notice(event_mode: bool, windowed: bool, traditional: bool) -> &'static str {
     if event_mode && !windowed {
         "No matches to show."
@@ -1395,11 +1396,39 @@ fn empty_notice(event_mode: bool, windowed: bool, traditional: bool) -> &'static
     }
 }
 
+/// Which date-window expanders [`render_schedule`] renders around a detail
+/// page's schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScheduleWindow {
+    /// Unwindowed (esports/motorsport): full cached schedule, no expanders.
+    None,
+    /// Past-only window (traditional team page): [`EarlierControl`] reveals
+    /// older games while every cached upcoming game is already shown.
+    EarlierOnly,
+    /// Bounded on both ends (traditional league/event page): both
+    /// [`EarlierControl`] and [`LaterControl`].
+    Both,
+}
+
+impl ScheduleWindow {
+    pub(crate) const fn show_earlier(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub(crate) const fn show_later(self) -> bool {
+        matches!(self, Self::Both)
+    }
+}
+
 /// This is the event/team pages' renderer specifically: both call sites are
-/// event pages, which is why there is no `event_mode` switch and no day-nav
+/// detail pages, which is why there is no `event_mode` switch and no day-nav
 /// here. The homepage and the `/day/{date}` page go through [`ScheduleSection`]
 /// instead, and that is where the prev/next day nav lives.
-pub(crate) fn render_schedule(s: ScheduleView, push: bool, windowed: bool) -> impl IntoView {
+pub(crate) fn render_schedule(
+    s: ScheduleView,
+    push: bool,
+    window: ScheduleWindow,
+) -> impl IntoView {
     let ScheduleView {
         days,
         today_key,
@@ -1412,10 +1441,10 @@ pub(crate) fn render_schedule(s: ScheduleView, push: bool, windowed: bool) -> im
     let today_key = StoredValue::new(today_key);
 
     let empty = days.iter().all(|d| d.leagues.is_empty());
-    // `EarlierControl` and `LaterControl` ride the schedule
-    // on a windowed event page — a traditional sport, which caps its forward
-    // horizon the way the homepage does.
-    let show_earlier = windowed;
+    // `EarlierControl` rides every windowed detail page (event and team);
+    // `LaterControl` only rides event pages, which cap their forward horizon.
+    let show_earlier = window.show_earlier();
+    let show_later = window.show_later();
     let has_days = !days.is_empty();
 
     // Pick the "current/next" day — the earliest day that still has an
@@ -1497,14 +1526,14 @@ pub(crate) fn render_schedule(s: ScheduleView, push: bool, windowed: bool) -> im
                 view! {
                     <p class="empty">
                         {move || {
-                            empty_notice(true, windowed, traditional.is_some_and(|t| t.get()))
+                            empty_notice(true, show_earlier, traditional.is_some_and(|t| t.get()))
                         }}
                     </p>
                 }
             })}
-        // Traditional sports cap the forward window; let the reader reveal more
-        // (LaterControl self-hides in esports mode and at the 1-week cap).
-        {show_earlier.then(|| view! { <LaterControl /> })}
+        // Traditional event pages cap the forward window; let the reader reveal
+        // more (LaterControl self-hides in esports mode and at the 1-week cap).
+        {show_later.then(|| view! { <LaterControl /> })}
         {upnext_day.map(|day| view! { <UpNextBar day=day /> })}
     }
 }
@@ -2245,12 +2274,25 @@ mod tests {
     }
 
     #[test]
+    fn schedule_window_controls_match_page_kind() {
+        assert!(!ScheduleWindow::None.show_earlier());
+        assert!(!ScheduleWindow::None.show_later());
+
+        assert!(ScheduleWindow::EarlierOnly.show_earlier());
+        assert!(!ScheduleWindow::EarlierOnly.show_later());
+
+        assert!(ScheduleWindow::Both.show_earlier());
+        assert!(ScheduleWindow::Both.show_later());
+    }
+
+    #[test]
     fn empty_notice_only_claims_a_window_when_one_exists() {
         // Detail pages (event + team) only have a date window when their schedule
-        // is windowed — `schedule_needs_window` caps the horizon for traditional
-        // team sports. An esports/F1 page shows its whole history, and a page whose
-        // name matched nothing has no days at all, so "in this window" would point
-        // at a filter that isn't running and imply the earlier/later controls apply.
+        // is windowed — `schedule_needs_window` windows traditional team sports
+        // (both ends on event pages, past days on team pages). An esports/motorsport
+        // page shows its whole history, and a page whose name matched nothing has no
+        // days at all, so "in this window" would point at a filter that isn't
+        // running and imply `EarlierControl`/`LaterControl` apply.
         assert_eq!(empty_notice(true, false, false), "No matches to show.");
         assert_eq!(empty_notice(true, false, true), "No matches to show.");
 

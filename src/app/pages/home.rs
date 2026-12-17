@@ -259,10 +259,10 @@ pub(crate) fn trad_day_bounds(today: &str, earlier: i64, later: i64) -> (String,
     )
 }
 
-/// Whether an event/team page should cap its forward window. Only MLB needs it:
-/// its event page (`/event/MLB`) is the whole season, so it windows like the
-/// homepage. An F1 event is a single Grand Prix weekend and esports events are
-/// finite, so both show in full.
+/// Whether an event/team page needs date windowing. Traditional team sports run
+/// across a whole season, so event pages cap both ends like the homepage and
+/// team pages hide past days behind [`EarlierControl`]. Motorsport weekends and
+/// esports tournaments are finite, so both show in full.
 pub(crate) fn schedule_needs_window(s: &ScheduleView) -> bool {
     s.days
         .iter()

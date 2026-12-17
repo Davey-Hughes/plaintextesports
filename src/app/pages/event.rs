@@ -751,7 +751,15 @@ pub(crate) fn EventPage() -> impl IntoView {
                                     if lg.starts_with("TFT") { lg } else { String::new() }
                                 }) />
                                 <div id="sched" class="spy">
-                                    {render_schedule(s, push, windowed)}
+                                    {render_schedule(
+                                        s,
+                                        push,
+                                        if windowed {
+                                            ScheduleWindow::Both
+                                        } else {
+                                            ScheduleWindow::None
+                                        },
+                                    )}
                                 </div>
                                 {sep}
                                 <EventStages stages=stage_list times=times />
