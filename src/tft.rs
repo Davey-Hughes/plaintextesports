@@ -39,6 +39,13 @@ pub struct ParsedSession {
     /// range *start* — the clock's fixed live window would wrongly finish a
     /// still-running multi-day event, so the scraped tournament status is used.
     pub status: Option<MatchStatus>,
+    /// What the row's id hashes in place of `session_label`, for a session whose
+    /// label repeats within its tournament. `None` ⇒ the label.
+    pub session_key: Option<String>,
+    /// True when `begin_at` is only a date's nominal 12:00 UTC, not a broadcast
+    /// time. A reminder on a row with a real time must not be moved onto a row
+    /// whose start is a guess, so the two have to be told apart once stored.
+    pub date_only: bool,
 }
 
 /// A stable 0..1e9 FNV-1a hash of a string.
@@ -92,7 +99,10 @@ pub fn session_to_match(s: &ParsedSession, now: Timestamp) -> NormalizedMatch {
         score: None,
     };
     let mut m = NormalizedMatch::team_sport(
-        session_id(&s.tournament, &s.session_label),
+        session_id(
+            &s.tournament,
+            s.session_key.as_deref().unwrap_or(&s.session_label),
+        ),
         Sport::Tft,
         "TFT",
         s.begin_at,
@@ -106,6 +116,7 @@ pub fn session_to_match(s: &ParsedSession, now: Timestamp) -> NormalizedMatch {
         m.league_url = Some(s.tournament_url.clone());
     }
     m.streams.clone_from(&s.streams);
+    m.date_only = s.date_only;
     m
 }
 
@@ -138,6 +149,8 @@ mod tests {
             tournament_url: "https://competetft.com/tournament/116323184504995859".into(),
             streams: Vec::new(),
             status: None,
+            session_key: None,
+            date_only: false,
         };
         let m = session_to_match(&s, now);
         assert_eq!(m.sport, Sport::Tft);
@@ -151,6 +164,23 @@ mod tests {
     }
 
     #[test]
+    fn session_to_match_carries_date_only() {
+        let s = |date_only| ParsedSession {
+            tournament: "T".into(),
+            session_label: "S".into(),
+            begin_at: at("2026-07-10T12:00:00Z"),
+            tournament_url: String::new(),
+            streams: Vec::new(),
+            status: None,
+            session_key: None,
+            date_only,
+        };
+        let now = at("2026-07-10T00:00:00Z");
+        assert!(session_to_match(&s(true), now).date_only);
+        assert!(!session_to_match(&s(false), now).date_only);
+    }
+
+    #[test]
     fn status_tracks_the_clock_with_a_live_window() {
         let s = |begin: &str| ParsedSession {
             tournament: "T".into(),
@@ -159,6 +189,8 @@ mod tests {
             tournament_url: String::new(),
             streams: Vec::new(),
             status: None,
+            session_key: None,
+            date_only: false,
         };
         let now = at("2026-07-10T14:00:00Z");
         // Future -> Upcoming.
@@ -189,6 +221,8 @@ mod tests {
             tournament_url: String::new(),
             streams: Vec::new(),
             status: Some(MatchStatus::Live),
+            session_key: None,
+            date_only: false,
         };
         let long_after = at("2026-07-12T00:00:00Z");
         assert_eq!(session_to_match(&s, long_after).status, MatchStatus::Live);

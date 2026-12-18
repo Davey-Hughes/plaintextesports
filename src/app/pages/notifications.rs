@@ -99,6 +99,70 @@ pub(crate) fn parse_uid(uid: &str) -> Option<(Sport, i64)> {
     Some((Sport::from_filter(slug)?, id.parse().ok()?))
 }
 
+/// The TFT uids held in the starred set, the excluded set and the override
+/// keys, as `(slug, id)` for [`crate::server::moved_matches`]. TFT is the only
+/// sport whose rows get replaced under a new id, so nothing else is asked about.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+pub(crate) fn movable_ids(
+    starred: &HashSet<String>,
+    excluded: &HashSet<String>,
+    overrides: &BTreeMap<String, Vec<i64>>,
+) -> Vec<(String, i64)> {
+    let mut ids: Vec<(String, i64)> = starred
+        .iter()
+        .chain(excluded.iter())
+        .chain(overrides.keys())
+        .filter_map(|uid| parse_uid(uid))
+        .filter(|(sport, _)| *sport == Sport::Tft)
+        .map(|(sport, id)| (sport.slug().to_string(), id))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Rewrite every moved uid to its new uid in the three local sets; true when
+/// anything changed. A timer override already on the new uid wins over the
+/// moved one. Once every move is applied, an exclusion on a starred new uid is
+/// dropped, whichever set moved there: a star and an opt-out of the same match
+/// contradict each other, and the UI never leaves both.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+pub(crate) fn apply_match_moves(
+    moves: &[MatchMove],
+    starred: &mut HashSet<String>,
+    excluded: &mut HashSet<String>,
+    overrides: &mut BTreeMap<String, Vec<i64>>,
+) -> bool {
+    let mut changed = false;
+    let mut new_uids = Vec::new();
+    for m in moves {
+        let Some(sport) = Sport::from_filter(&m.sport) else {
+            continue;
+        };
+        let old = crate::types::match_uid(sport, m.old_id);
+        let new = crate::types::match_uid(sport, m.new_id);
+        new_uids.push(new.clone());
+        if starred.remove(&old) {
+            starred.insert(new.clone());
+            changed = true;
+        }
+        if excluded.remove(&old) {
+            excluded.insert(new.clone());
+            changed = true;
+        }
+        if let Some(leads) = overrides.remove(&old) {
+            overrides.entry(new).or_insert(leads);
+            changed = true;
+        }
+    }
+    for new in &new_uids {
+        if starred.contains(new) && excluded.remove(new) {
+            changed = true;
+        }
+    }
+    changed
+}
+
 // ----- Notifications export / import ----------------------------------------
 
 /// A portable snapshot of every client-side notification setting, for transfer
@@ -1073,7 +1137,10 @@ pub(crate) fn sync_entries(
 /// replace). Shared by the user-action sync (which prompts + subscribes) and the
 /// on-load reconcile (which uses the existing subscription only). Runs inside a
 /// caller's `spawn_local`. `clear_notifications` keeps already-sent reminders, so
-/// a replace never re-fires a delivered one.
+/// a replace never re-fires a delivered one, and it keeps the unsent ones on
+/// `stars`: `add_reminder` replaces a star's timers while its match is in the
+/// snapshot and arms nothing while it isn't, so a match briefly missing from it
+/// keeps them.
 #[cfg(feature = "hydrate")]
 pub(crate) async fn arm_entries(
     push: crate::types::PushSub,
@@ -1085,7 +1152,11 @@ pub(crate) async fn arm_entries(
     hour24: bool,
 ) {
     if clear_first {
-        let _ = crate::server::clear_notifications(push.endpoint.clone()).await;
+        let keep = stars
+            .iter()
+            .map(|(id, sport, _)| (*id, sport.clone()))
+            .collect();
+        let _ = crate::server::clear_notifications(push.endpoint.clone(), keep).await;
     }
     for (kind, sport, value, leads) in subs {
         let _ = crate::server::add_subscription(crate::types::SubscribeReq {
@@ -1350,7 +1421,7 @@ pub(crate) fn clear_all_notifications(vapid: Option<String>) {
             return;
         };
         if let Some(endpoint) = reflect_str(&sub, "endpoint") {
-            let _ = crate::server::clear_notifications(endpoint).await;
+            let _ = crate::server::clear_notifications(endpoint, Vec::new()).await;
         }
     });
 }
@@ -1358,6 +1429,167 @@ pub(crate) fn clear_all_notifications(vapid: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tft(id: i64) -> String {
+        crate::types::match_uid(Sport::Tft, id)
+    }
+
+    fn mv(old_id: i64, new_id: i64) -> crate::types::MatchMove {
+        crate::types::MatchMove {
+            sport: "tft".to_string(),
+            old_id,
+            new_id,
+        }
+    }
+
+    fn set(uids: &[String]) -> HashSet<String> {
+        uids.iter().cloned().collect()
+    }
+
+    #[test]
+    fn movable_ids_lists_tft_uids_from_all_three_sets() {
+        let starred = set(&[tft(1), crate::types::match_uid(Sport::Lol, 4)]);
+        let excluded = set(&[tft(2)]);
+        let overrides = BTreeMap::from([
+            (tft(3), vec![60_000]),
+            ("sport|tft".to_string(), vec![60_000]),
+        ]);
+        assert_eq!(
+            movable_ids(&starred, &excluded, &overrides),
+            vec![
+                ("tft".to_string(), 1),
+                ("tft".to_string(), 2),
+                ("tft".to_string(), 3)
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_match_moves_rewrites_stars_exclusions_and_overrides() {
+        let lol1 = crate::types::match_uid(Sport::Lol, 1);
+        let mut starred = set(&[tft(1), lol1.clone()]);
+        let mut excluded = set(&[tft(2)]);
+        let mut overrides = BTreeMap::from([(tft(3), vec![60_000])]);
+        let moves = [mv(1, 10), mv(2, 20), mv(3, 30)];
+        assert!(apply_match_moves(
+            &moves,
+            &mut starred,
+            &mut excluded,
+            &mut overrides
+        ));
+        assert_eq!(starred, set(&[tft(10), lol1]));
+        assert_eq!(excluded, set(&[tft(20)]));
+        assert_eq!(overrides, BTreeMap::from([(tft(30), vec![60_000])]));
+    }
+
+    #[test]
+    fn apply_match_moves_keeps_the_new_rows_own_override() {
+        let mut overrides = BTreeMap::from([(tft(1), vec![1]), (tft(10), vec![2])]);
+        let (mut s, mut e) = (HashSet::new(), HashSet::new());
+        assert!(apply_match_moves(
+            &[mv(1, 10)],
+            &mut s,
+            &mut e,
+            &mut overrides
+        ));
+        assert_eq!(overrides, BTreeMap::from([(tft(10), vec![2])]));
+    }
+
+    #[test]
+    fn apply_match_moves_drops_an_exclusion_that_lands_on_a_star() {
+        let mut starred = set(&[tft(10)]);
+        let mut excluded = set(&[tft(1)]);
+        let mut overrides = BTreeMap::new();
+        assert!(apply_match_moves(
+            &[mv(1, 10)],
+            &mut starred,
+            &mut excluded,
+            &mut overrides
+        ));
+        assert_eq!(starred, set(&[tft(10)]));
+        assert!(excluded.is_empty());
+    }
+
+    #[test]
+    fn apply_match_moves_drops_an_exclusion_already_on_the_new_uid() {
+        let mut starred = set(&[tft(1)]);
+        let mut excluded = set(&[tft(10)]);
+        let mut overrides = BTreeMap::new();
+        assert!(apply_match_moves(
+            &[mv(1, 10)],
+            &mut starred,
+            &mut excluded,
+            &mut overrides
+        ));
+        assert_eq!(starred, set(&[tft(10)]));
+        assert!(excluded.is_empty());
+    }
+
+    #[test]
+    fn apply_match_moves_drops_an_exclusion_whatever_the_move_order() {
+        let mut starred = set(&[tft(2)]);
+        let mut excluded = set(&[tft(1)]);
+        let mut overrides = BTreeMap::new();
+        assert!(apply_match_moves(
+            &[mv(1, 10), mv(2, 10)],
+            &mut starred,
+            &mut excluded,
+            &mut overrides
+        ));
+        assert_eq!(starred, set(&[tft(10)]));
+        assert!(excluded.is_empty());
+    }
+
+    #[test]
+    fn apply_match_moves_folds_two_moves_onto_one_new_uid() {
+        let mut starred = set(&[tft(1), tft(2)]);
+        let mut excluded = HashSet::new();
+        let mut overrides = BTreeMap::from([(tft(1), vec![1]), (tft(2), vec![2])]);
+        assert!(apply_match_moves(
+            &[mv(1, 10), mv(2, 10)],
+            &mut starred,
+            &mut excluded,
+            &mut overrides
+        ));
+        assert_eq!(starred, set(&[tft(10)]));
+        // The first move's override lands first, and a later one never replaces it.
+        assert_eq!(overrides, BTreeMap::from([(tft(10), vec![1])]));
+    }
+
+    #[test]
+    fn apply_match_moves_skips_an_unknown_sport() {
+        let mut starred = set(&[tft(1)]);
+        let mut excluded = HashSet::new();
+        let mut overrides = BTreeMap::new();
+        let unknown = crate::types::MatchMove {
+            sport: "chess".to_string(),
+            old_id: 1,
+            new_id: 10,
+        };
+        assert!(!apply_match_moves(
+            &[unknown],
+            &mut starred,
+            &mut excluded,
+            &mut overrides
+        ));
+        assert_eq!(starred, set(&[tft(1)]));
+    }
+
+    #[test]
+    fn apply_match_moves_reports_no_change() {
+        let mut starred = set(&[tft(5)]);
+        let mut excluded = set(&[tft(6)]);
+        let mut overrides = BTreeMap::from([(tft(7), vec![1])]);
+        assert!(!apply_match_moves(
+            &[mv(1, 10), mv(2, 20)],
+            &mut starred,
+            &mut excluded,
+            &mut overrides
+        ));
+        assert_eq!(starred, set(&[tft(5)]));
+        assert_eq!(excluded, set(&[tft(6)]));
+        assert_eq!(overrides, BTreeMap::from([(tft(7), vec![1])]));
+    }
 
     #[test]
     fn backup_round_trips_through_the_export_string() {

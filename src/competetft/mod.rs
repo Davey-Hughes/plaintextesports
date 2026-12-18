@@ -324,20 +324,50 @@ pub fn derive_sessions(
         tournament_url: url.clone(),
         streams: Vec::new(),
         status: None,
+        session_key: None,
+        date_only: false,
     };
 
     // Tier 1: broadcast feed — real per-stage dates + times.
-    let feed: Vec<&rsc::CompeteEvent> = events.iter().filter(|e| e.tournament_id == t.id).collect();
+    let mut feed: Vec<&rsc::CompeteEvent> =
+        events.iter().filter(|e| e.tournament_id == t.id).collect();
+    // A stage listed twice is still one day: keep its first broadcast.
+    let mut stages_seen = std::collections::HashSet::new();
+    feed.retain(|e| stages_seen.insert(e.stage_id.as_str()));
     if !feed.is_empty() {
+        // The overview's stage names, tabs first, then `Stage` objects.
+        let mut names: Vec<(&str, &str)> = t
+            .stages
+            .iter()
+            .map(|s| (s.stage_id.as_str(), s.title.as_str()))
+            .collect();
+        for (id, name) in &t.stage_names {
+            if !names.iter().any(|(i, _)| i == id) {
+                names.push((id, name));
+            }
+        }
         return feed
             .iter()
             .map(|e| {
-                let label = t
-                    .stages
+                let joined = names
                     .iter()
-                    .find(|s| s.stage_id == e.stage_id)
-                    .map_or_else(|| e.event_type.replace('_', " "), |s| s.title.clone());
-                mk(label, e.date)
+                    .find(|(id, _)| *id == e.stage_id)
+                    .map(|(_, name)| *name);
+                let label = joined.map_or_else(|| e.event_type.replace('_', " "), str::to_string);
+                // CompeteTFT can reuse a stage name (Regional Finals AMER has two
+                // "Day 2"s), and a stage that joins no name falls back to the
+                // event type. The row id hashes the label, so such a day also
+                // hashes its stage id, or it would merge with the others; a name
+                // used once keeps its bare id. Repeats are counted over the
+                // overview's names, which list every stage up front, so an id
+                // doesn't move as the feed fills in.
+                let repeated =
+                    joined.is_none_or(|n| names.iter().filter(|(_, m)| *m == n).count() > 1);
+                let mut s = mk(label, e.date);
+                if repeated {
+                    s.session_key = Some(format!("{}\u{1f}{}", s.session_label, e.stage_id));
+                }
+                s
             })
             .collect();
     }
@@ -379,10 +409,12 @@ pub fn derive_sessions(
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                mk(
+                let mut row = mk(
                     s.title.clone(),
                     start + SignedDuration::from_hours((i as i64) * 24),
-                )
+                );
+                row.date_only = true;
+                row
             })
             .collect();
     }
@@ -392,6 +424,7 @@ pub fn derive_sessions(
     // scraped tournament status instead.
     let mut row = mk(range_display(dr), start);
     row.status = tft_status_override(&t.status);
+    row.date_only = true;
     vec![row]
 }
 
@@ -524,8 +557,8 @@ async fn get(client: &reqwest::Client, url: &str) -> Option<String> {
 }
 
 /// The schedule page split into what discovery needs: every tournament id the
-/// site lists (present year-round) plus the dated broadcast events (live/near
-/// only, the sole source of session times).
+/// site lists (present year-round) plus the dated broadcast events (the sole
+/// source of session times).
 #[derive(Default)]
 pub struct Schedule {
     pub tournaments: Vec<String>,
@@ -892,6 +925,7 @@ mod tests {
                     gid: None,
                 })
                 .collect(),
+            stage_names: Vec::new(),
         }
     }
 
@@ -942,6 +976,39 @@ mod tests {
     }
 
     #[test]
+    fn derive_sessions_marks_only_off_broadcast_rows_date_only() {
+        let now = "2026-07-13T00:00:00Z".parse::<Timestamp>().unwrap();
+        let range = Some(rsc::DateRange {
+            start: (5, 8),
+            end: (5, 10),
+        });
+        let events = vec![rsc::CompeteEvent {
+            tournament_id: "1".into(),
+            stage_id: "1-0".into(),
+            date: "2026-05-08T18:30:00Z".parse::<Timestamp>().unwrap(),
+            event_type: "TACTICIANS_CROWN".into(),
+        }];
+        let t = tourn(
+            "1",
+            "Stargazer Cup AMER",
+            range,
+            &["Day 1", "Day 2", "Finals"],
+        );
+        let broadcast = derive_sessions(&t, &events, now);
+        assert_eq!(broadcast.len(), 1);
+        assert!(broadcast.iter().all(|s| !s.date_only));
+        // Tier 2: stage count equals the day span.
+        let tier2 = derive_sessions(&t, &[], now);
+        assert_eq!(tier2.len(), 3);
+        assert!(tier2.iter().all(|s| s.date_only));
+        // Tier 3: a mismatched count collapses to one row.
+        let t3 = tourn("1", "Stargazer Cup AMER", range, &["Day 1", "Finals"]);
+        let tier3 = derive_sessions(&t3, &[], now);
+        assert_eq!(tier3.len(), 1);
+        assert!(tier3[0].date_only);
+    }
+
+    #[test]
     fn derive_sessions_tier3_status_reflects_scraped_status_not_clock() {
         use crate::types::MatchStatus;
         // A LIVE multi-day Trials, "now" several days after the range start — the
@@ -988,6 +1055,142 @@ mod tests {
             s[0].begin_at,
             "2026-07-10T18:30:00Z".parse::<Timestamp>().unwrap()
         );
+    }
+
+    #[test]
+    fn pro_circuit_schedule_keeps_official_kda_stage_times() {
+        use crate::tft::session_to_match;
+        use crate::types::MatchStatus;
+
+        let html = include_str!("../fixtures/competetft_pro_circuit_schedule.html");
+        let events = rsc::parse_schedule(html);
+        assert_eq!(events.len(), 6, "only the six broadcasts are scheduled");
+        assert!(events.iter().all(|e| e.event_type == "PRO_CIRCUIT"));
+
+        let now = "2026-12-18T12:30:00Z".parse::<Timestamp>().unwrap();
+        let labels = ["Day 1", "Day 2", "Finals"];
+        for (region, id, stages, hour, end_day) in [
+            (
+                "AMER",
+                "117519344668786299",
+                [
+                    "117519344669376124",
+                    "117519344669376125",
+                    "117519344669376126",
+                ],
+                21,
+                21, // The AMER overview includes Dec 21; the broadcast feed does not.
+            ),
+            (
+                "EMEA",
+                "117519365956597814",
+                [
+                    "117519365956794423",
+                    "117519365956794424",
+                    "117519365956794425",
+                ],
+                15,
+                20,
+            ),
+        ] {
+            let mut t = tourn(
+                id,
+                &format!("TFT K/DA Cup {region}"),
+                Some(rsc::DateRange {
+                    start: (12, 18),
+                    end: (12, end_day),
+                }),
+                &labels,
+            );
+            t.status = "UPCOMING".into();
+            for (stage, stage_id) in t.stages.iter_mut().zip(stages) {
+                stage.stage_id = stage_id.into();
+            }
+
+            let sessions = derive_sessions(&t, &events, now);
+            assert_eq!(sessions.len(), 3, "{region}");
+            for ((s, label), day) in sessions.iter().zip(labels).zip(18..=20) {
+                let expected = format!("2026-12-{day}T{hour}:00:00Z")
+                    .parse::<Timestamp>()
+                    .unwrap();
+                let row = session_to_match(s, now);
+                assert_eq!(row.team_a.label, label);
+                assert_eq!(row.begin_at, expected);
+                // 12:30 UTC is past the fallback's noon start but before either
+                // broadcast, so only the feed's time keeps the row upcoming.
+                assert_eq!(row.status, MatchStatus::Upcoming);
+            }
+        }
+    }
+
+    #[test]
+    fn derive_sessions_tier1_keeps_days_whose_labels_repeat() {
+        use crate::tft::{session_id, session_to_match};
+        use std::collections::HashSet;
+        let now = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap();
+        let ids = |s: &[crate::tft::ParsedSession]| -> HashSet<i64> {
+            s.iter().map(|x| session_to_match(x, now).id).collect()
+        };
+
+        // Regional Finals AMER names two of its stages "Day 2".
+        let t = tourn(
+            "rf",
+            "Regional Finals AMER",
+            None,
+            &["Play-Ins", "Day 2", "Day 3", "Day 1", "Day 2", "Finals"],
+        );
+        let events: Vec<rsc::CompeteEvent> = t
+            .stages
+            .iter()
+            .zip([12, 13, 14, 19, 20, 21])
+            .map(|(s, day)| rsc::CompeteEvent {
+                tournament_id: "rf".into(),
+                stage_id: s.stage_id.clone(),
+                date: format!("2027-03-{day}T20:00:00Z").parse().unwrap(),
+                event_type: "REGIONAL_FINALS".into(),
+            })
+            .collect();
+        let s = derive_sessions(&t, &events, now);
+        assert_eq!(ids(&s).len(), 6, "{s:?}");
+        assert_eq!(s[4].session_label, "Day 2");
+        // Which "Day 2" the feed lists first moves neither id.
+        let reversed: Vec<rsc::CompeteEvent> = events.iter().rev().cloned().collect();
+        assert_eq!(ids(&derive_sessions(&t, &reversed, now)), ids(&s));
+        // A label used once keeps the id its bare label hashes to.
+        assert_eq!(
+            session_to_match(&s[0], now).id,
+            session_id(&s[0].tournament, "Play-Ins")
+        );
+        // A stage the feed lists twice is still one day.
+        let mut twice = events.clone();
+        twice.push(events[5].clone());
+        assert_eq!(derive_sessions(&t, &twice, now).len(), 6);
+        // The first weekend's ids don't move when the second is scheduled.
+        assert!(ids(&derive_sessions(&t, &events[..3], now)).is_subset(&ids(&s)));
+
+        // With no stage to join, every day falls back to the event type.
+        let bare = tourn("pc", "K/DA Cup APAC", None, &[]);
+        let events: Vec<rsc::CompeteEvent> = (18..=20)
+            .map(|day| rsc::CompeteEvent {
+                tournament_id: "pc".into(),
+                stage_id: format!("pc-{day}"),
+                date: format!("2026-12-{day}T10:00:00Z").parse().unwrap(),
+                event_type: "PRO_CIRCUIT".into(),
+            })
+            .collect();
+        let s = derive_sessions(&bare, &events, now);
+        assert_eq!(ids(&s).len(), 3, "{s:?}");
+
+        // True Damage CN's overview has `Stage` objects but no tabs.
+        let mut named = bare.clone();
+        named.stage_names = [("pc-18", "Day 1"), ("pc-19", "Day 2"), ("pc-20", "Finals")]
+            .map(|(id, n)| (id.to_string(), n.to_string()))
+            .to_vec();
+        let labels: Vec<String> = derive_sessions(&named, &events, now)
+            .into_iter()
+            .map(|x| x.session_label)
+            .collect();
+        assert_eq!(labels, ["Day 1", "Day 2", "Finals"]);
     }
 
     /// A tournament whose stages carry the given sheet keys.
@@ -1188,12 +1391,6 @@ mod tests {
         let sched = rt.block_on(fetch_schedule(&client));
         // The tournament list is present year-round, independent of broadcasts.
         assert!(!sched.tournaments.is_empty(), "{:?}", sched.tournaments);
-        assert!(
-            sched
-                .events
-                .iter()
-                .all(|e| e.event_type == "TACTICIANS_CROWN" || e.event_type == "REGIONAL_FINALS")
-        );
     }
 
     /// Full live pipeline: discover → refresh one tournament → assemble. Prints

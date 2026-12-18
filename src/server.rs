@@ -662,7 +662,9 @@ pub async fn add_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
             // started. The client re-arms every starred match on load and ignores
             // the result, so this is a benign no-op, not a failure. Returning Err
             // here surfaced a spurious 500 in the browser console for any starred
-            // match that had since begun.
+            // match that had since begun. Returning before the replace also
+            // keeps the timers `clear_notifications` spared for a star whose
+            // match is briefly missing from the snapshot.
             return Ok(());
         }
         // Only arm timers whose lead window is still ahead — a timer added after
@@ -674,10 +676,11 @@ pub async fn add_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
             .filter(|s| s.is_armable(now))
             .map(|s| s.into_reminder(req.sub.clone()))
             .collect();
+        let (endpoint, match_id, sport) = (req.sub.endpoint, req.match_id, req.sport);
         tokio::task::spawn_blocking(move || {
             let conn = crate::store::shared(&cfg.db_path)
                 .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
-            crate::store::set_match_reminders(&conn, &reminders)
+            crate::store::set_match_reminders(&conn, &endpoint, match_id, &sport, &reminders)
                 .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
             Ok::<(), ServerFnError>(())
         })
@@ -817,6 +820,39 @@ pub async fn remove_reminder(
     }
 }
 
+/// Which of the given `(sport slug, id)` matches were replaced by another row,
+/// so a browser can move its stars, exclusions and timers along. Not gated on
+/// push: a browser's stars and their ids stay in localStorage with or without
+/// it, and rewriting them regardless keeps them right if push is turned on
+/// later. Answers at most the first 1000 ids.
+#[server(MovedMatches, "/api")]
+pub async fn moved_matches(
+    ids: Vec<(String, i64)>,
+) -> Result<Vec<crate::types::MatchMove>, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        let cfg = crate::config::Config::from_env();
+        if cfg.db_path.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut ids = ids;
+        ids.truncate(1000);
+        tokio::task::spawn_blocking(move || {
+            let conn = crate::store::shared(&cfg.db_path)
+                .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
+            crate::store::match_moves_for(&conn, &ids)
+                .map_err(|e| ServerFnError::new(format!("db: {e}")))
+        })
+        .await
+        .unwrap_or_else(|_| Err(ServerFnError::new("task panicked")))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = ids;
+        Ok(vec![])
+    }
+}
+
 /// Opt a single match out of a covering sport/event/team subscription (a
 /// no-notify tombstone) without unsubscribing from the whole scope.
 #[server(ExcludeReminder, "/api")]
@@ -847,10 +883,17 @@ pub async fn exclude_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
     }
 }
 
-/// Clear everything this endpoint is signed up for — all subscriptions and
-/// pending reminders. Backs the notifications page's "clear all".
+/// Clear everything this endpoint is signed up for — all subscriptions,
+/// opt-outs and pending reminders — except the pending reminders on the
+/// `(match id, sport slug)` matches in `keep` (see `store::clear_endpoint`).
+/// Clearing everything passes none; a browser re-arming its state passes its
+/// stars.
 #[server(ClearNotifications, "/api")]
-pub async fn clear_notifications(endpoint: String) -> Result<(), ServerFnError> {
+pub async fn clear_notifications(
+    endpoint: String,
+    // The form encoding sends no field for an empty list, so it must default.
+    #[server(default)] keep: Vec<(i64, String)>,
+) -> Result<(), ServerFnError> {
     #[cfg(feature = "ssr")]
     {
         let cfg = crate::config::Config::from_env();
@@ -860,7 +903,7 @@ pub async fn clear_notifications(endpoint: String) -> Result<(), ServerFnError> 
         tokio::task::spawn_blocking(move || {
             let conn = crate::store::shared(&cfg.db_path)
                 .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
-            crate::store::clear_endpoint(&conn, &endpoint)
+            crate::store::clear_endpoint(&conn, &endpoint, &keep)
                 .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
             Ok::<(), ServerFnError>(())
         })
@@ -870,7 +913,7 @@ pub async fn clear_notifications(endpoint: String) -> Result<(), ServerFnError> 
     }
     #[cfg(not(feature = "ssr"))]
     {
-        let _ = endpoint;
+        let _ = (endpoint, keep);
         Ok(())
     }
 }

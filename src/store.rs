@@ -7,11 +7,11 @@
 //! ages past the retention cutoff.
 
 use crate::feed::{NormalizedMatch, NormalizedTeam};
-use crate::types::{MatchStatus, MotorResultRef, Sport};
+use crate::types::{MatchMove, MatchStatus, MotorResultRef, Sport};
 use jiff::Timestamp;
 use once_cell::sync::OnceCell;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -124,6 +124,8 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
             -- MotoGP rows, so a finished stage's results survive a restart without
             -- waiting for the next (infrequent) ocblacktop fetch. NULL otherwise.
             motor_ref    TEXT,
+            -- 1 when begin_at_ms is only a date's nominal noon, not a real time.
+            date_only    INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (id, sport)
         );
         CREATE INDEX IF NOT EXISTS idx_matches_begin ON matches (begin_at_ms);
@@ -175,6 +177,18 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
             match_id  INTEGER NOT NULL,
             sport     TEXT    NOT NULL DEFAULT '',
             PRIMARY KEY (endpoint, match_id, sport)
+        );
+        -- A dropped TFT row and the kept row that replaced it (see
+        -- replace_tft_tournament). Browsers keep stars by id, so they read this
+        -- to follow a row to its replacement.
+        CREATE TABLE IF NOT EXISTS match_moves (
+            sport   TEXT    NOT NULL,
+            old_id  INTEGER NOT NULL,
+            new_id  INTEGER NOT NULL,
+            -- The new row's start. The new row can be gone while its id waits to
+            -- come back, so an entry ages out by this, with the rows.
+            begin_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (sport, old_id)
         );
         CREATE TABLE IF NOT EXISTS subscriptions (
             endpoint    TEXT    NOT NULL,
@@ -236,6 +250,17 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN league_slug TEXT", []);
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN series_slug TEXT", []);
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN tournament_slug TEXT", []);
+    // Rows stored before the column existed can't say whether their time is real;
+    // the ALTER only succeeds on such a DB, so the backfill runs once.
+    if conn
+        .execute(
+            "ALTER TABLE matches ADD COLUMN date_only INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .is_ok()
+    {
+        mark_legacy_date_only(&conn)?;
+    }
     let _ = conn.execute(
         "ALTER TABLE reminders ADD COLUMN sport TEXT NOT NULL DEFAULT ''",
         [],
@@ -501,7 +526,24 @@ fn row_to_match(row: &rusqlite::Row) -> rusqlite::Result<Option<NormalizedMatch>
             .as_deref()
             .and_then(MotorResultRef::from_db),
         live_detail: String::new(),
+        date_only: row.get::<_, i64>("date_only")? != 0,
     }))
+}
+
+/// Flag TFT rows stored before `date_only` existed. A date-only row sits at
+/// exactly 12:00:00.000 UTC, so that instant marks one. A broadcast can start
+/// at 12:00 UTC too, and such a row written before the column existed reads as
+/// date-only until the next poll rewrites it; the backfill accepts that misread.
+/// Returns how many rows were flagged.
+///
+/// # Errors
+/// Propagates the SQLite error.
+pub fn mark_legacy_date_only(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE matches SET date_only = 1
+         WHERE sport = ?1 AND begin_at_ms % 86400000 = 43200000",
+        params![Sport::Tft.slug()],
+    )
 }
 
 /// Load all stored matches, ordered by start time. Rows with an unrecognized
@@ -567,8 +609,8 @@ pub fn upsert_and_prune(
                  league_url, tournament_id, series_name, team_a_name, team_b_name, venue_tz,
                  venue_name, venue_location, team_a_logo, team_b_logo,
                  team_a_abbrev, team_b_abbrev, motor_ref,
-                 league_slug, series_slug, tournament_slug)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+                 league_slug, series_slug, tournament_slug, date_only)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
              ON CONFLICT(id, sport) DO UPDATE SET
                 league=excluded.league, tier=excluded.tier,
                 begin_at_ms=excluded.begin_at_ms, status=excluded.status,
@@ -584,7 +626,7 @@ pub fn upsert_and_prune(
                 team_a_abbrev=excluded.team_a_abbrev, team_b_abbrev=excluded.team_b_abbrev,
                 motor_ref=excluded.motor_ref,
                 league_slug=excluded.league_slug, series_slug=excluded.series_slug,
-                tournament_slug=excluded.tournament_slug",
+                tournament_slug=excluded.tournament_slug, date_only=excluded.date_only",
         )?;
         for m in matches {
             up.execute(params![
@@ -616,6 +658,7 @@ pub fn upsert_and_prune(
                 m.league_slug,
                 m.series_slug,
                 m.tournament_slug,
+                m.date_only,
             ])?;
         }
         // Fully-enumerated feeds (the WRC season feed returns every rally each
@@ -643,6 +686,10 @@ pub fn upsert_and_prune(
             params![cutoff_ms],
         )?;
         tx.execute(
+            "DELETE FROM match_moves WHERE begin_at_ms < ?1",
+            params![cutoff_ms],
+        )?;
+        tx.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![FETCHED_AT_KEY, fetched_at_ms.to_string()],
@@ -651,12 +698,144 @@ pub fn upsert_and_prune(
     tx.commit()
 }
 
-/// Drop a TFT tournament's rows that aren't in `keep` — its superseded sessions
-/// (e.g. a tier-3 range row replaced by tier-1/2 per-day rows once dates arrive).
-/// Scoped by `sport='tft'` + `series_name` so other tournaments/sports are
-/// untouched. No-op on an empty `keep` (a failed/empty refresh never wipes the
-/// tournament). Safe because CompeteTFT is the only TFT source — each poll's feed
-/// is a tournament's complete session set.
+/// A TFT row as [`move_targets`] weighs it.
+#[derive(Clone, Copy)]
+struct TftRow {
+    id: i64,
+    begin_at_ms: i64,
+    date_only: bool,
+}
+
+/// How far a timed dropped TFT row's target may start from it, exclusive.
+const TFT_TIMED_MOVE_WINDOW_MS: i64 = 13 * 60 * 60 * 1000;
+
+/// How long before a date-only row's noon-UTC anchor its date begins at
+/// UTC+13, the furthest-ahead zone [`move_targets`] allows for.
+const TFT_DATE_FROM_MS: i64 = 25 * 60 * 60 * 1000;
+
+/// How long after a date-only row's noon-UTC anchor its date ends at UTC−10,
+/// the furthest-behind zone [`move_targets`] allows for.
+const TFT_DATE_UNTIL_MS: i64 = 22 * 60 * 60 * 1000;
+
+/// The row each dropped TFT row moves to under [`replace_tft_tournament`], as
+/// `(dropped id, target id)`, chosen from `candidates`: the kept rows that are
+/// new this poll. Every dropped row goes, in start order (ties by id), and each
+/// takes its best candidate that no earlier one took, whatever the time. Only
+/// then does the clock count: a pair is returned when its target starts after
+/// `now_ms` and its dropped row is date-only or starts after `now_ms`. Matching
+/// first keeps a row whose own replacement has started from leaving that row to
+/// the next date: a date-only row's anchor passing says nothing about its
+/// broadcast, and a day that has started still holds its own replacement. A
+/// dropped row with no pair returned is left out.
+///
+/// A date-only row's start is noon UTC on its date, a local calendar date: in
+/// any zone from UTC−10 to UTC+13, that date runs from
+/// [`TFT_DATE_FROM_MS`] before the anchor up to [`TFT_DATE_UNTIL_MS`] after
+/// it, and its broadcast can start anywhere in that span (an AMER evening is
+/// the next UTC day, an NZ morning the day before). Its candidates are the new
+/// rows starting in that span, and it takes the earliest. The span is wider
+/// than a day, so it can also hold a neighbouring date's broadcast, but that
+/// row is a candidate only when its date was replaced this poll too. Then the
+/// earlier date's dropped row goes first and takes its own, and the next
+/// date's broadcast starts a day after this one's, so the earliest left is the
+/// date's own.
+///
+/// A timed row's candidates are the new timed rows within
+/// [`TFT_TIMED_MOVE_WINDOW_MS`] either way, and it takes the closest (a tie
+/// goes to the earlier row, then the lower id): its replacement is the same
+/// broadcast under another label. It never moves onto a date-only row: when
+/// the feed loses its times for a poll, the timed rows give way to a date-only
+/// one, and moving onto it would trade a real start for a guessed noon. The
+/// timed ids come back with the times, so their reminders and exclusions wait
+/// on them instead.
+fn move_targets(dropped: &[TftRow], candidates: &[TftRow], now_ms: i64) -> Vec<(i64, i64)> {
+    let mut order = dropped.to_vec();
+    order.sort_by_key(|d| (d.begin_at_ms, d.id));
+    let mut taken = HashSet::new();
+    let mut targets = Vec::new();
+    for d in order {
+        let open = candidates.iter().filter(|k| {
+            let gap = k.begin_at_ms - d.begin_at_ms;
+            let near = if d.date_only {
+                (-TFT_DATE_FROM_MS..TFT_DATE_UNTIL_MS).contains(&gap)
+            } else {
+                !k.date_only && gap.abs() < TFT_TIMED_MOVE_WINDOW_MS
+            };
+            near && !taken.contains(&k.id)
+        });
+        let best = if d.date_only {
+            open.min_by_key(|k| (k.begin_at_ms, k.id))
+        } else {
+            open.min_by_key(|k| ((k.begin_at_ms - d.begin_at_ms).abs(), k.begin_at_ms, k.id))
+        };
+        if let Some(k) = best {
+            taken.insert(k.id);
+            if k.begin_at_ms > now_ms && (d.date_only || d.begin_at_ms > now_ms) {
+                targets.push((d.id, k.id));
+            }
+        }
+    }
+    targets
+}
+
+/// The recorded moves whose `(sport, old_id)` is one of `ids`, so a browser can
+/// rewrite what it keeps on a row that [`replace_tft_tournament`] replaced.
+///
+/// # Errors
+///
+/// Returns a `rusqlite::Error` if the underlying SQLite call fails.
+pub fn match_moves_for(
+    conn: &Connection,
+    ids: &[(String, i64)],
+) -> rusqlite::Result<Vec<MatchMove>> {
+    let mut stmt =
+        conn.prepare("SELECT new_id FROM match_moves WHERE sport = ?1 AND old_id = ?2")?;
+    let mut moves = Vec::new();
+    for (sport, old_id) in ids {
+        if let Some(new_id) = stmt
+            .query_row(params![sport, old_id], |r| r.get(0))
+            .optional()?
+        {
+            moves.push(MatchMove {
+                sport: sport.clone(),
+                old_id: *old_id,
+                new_id,
+            });
+        }
+    }
+    Ok(moves)
+}
+
+/// Drop a TFT tournament's rows that aren't in `keep` (its superseded
+/// sessions, e.g. a tier-3 range row replaced by per-day rows once the
+/// broadcast times arrive) and carry what subscribers hold on them over to the
+/// rows that replace them.
+///
+/// A row's id hashes a label, so a replacement row has a new id, and
+/// `reschedule_plan` leaves a reminder alone once its match is gone: left on a
+/// dropped id, an unsent reminder fires at the old start. A dropped row
+/// therefore moves to the row [`move_targets`] matches it with from `new`, the
+/// ids in `keep` that were not in the tournament before this poll, when that
+/// row starts after `now_ms` and the dropped row is date-only or does too; the
+/// matching itself ignores the clock (see there). A replacement must be new: a feed can list a tournament's days one at a
+/// time, and a day that keeps its id is the same day re-timed, not another
+/// day's replacement. A moved reminder keeps its old `notify_at_ms` and url
+/// until `reschedule_plan` re-times and relinks it against the snapshot.
+///
+/// A move is recorded in `match_moves` and the dropped row's unsent reminders
+/// and exclusions follow it. Browsers keep stars by id and re-arm them on
+/// every load, so a move the server alone made would be undone; they read the
+/// map through [`match_moves_for`]. A dropped row with no target that is
+/// date-only or has started loses its unsent reminders and exclusions, since
+/// a noon fallback is not worth firing at. A timed row still ahead with no
+/// target keeps them, and so does any entry leading to it, for when its id
+/// comes back.
+///
+/// Only the row deletion is scoped to this tournament (`sport='tft'` +
+/// `series_name`); the map upkeep and the moves along the map cover every TFT
+/// entry. No-op on an empty `keep` (a failed/empty refresh never wipes the
+/// tournament). Safe because CompeteTFT is the only TFT source — each poll's
+/// feed is a tournament's complete session set.
 ///
 /// # Errors
 ///
@@ -665,21 +844,118 @@ pub fn replace_tft_tournament(
     conn: &Connection,
     tournament: &str,
     keep: &[i64],
+    new: &[i64],
+    now_ms: i64,
 ) -> rusqlite::Result<()> {
     if keep.is_empty() {
         return Ok(());
     }
-    let holes = std::iter::repeat_n("?", keep.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "DELETE FROM matches WHERE sport = 'tft' AND series_name = ?1 AND id NOT IN ({holes})"
-    );
-    let mut vals: Vec<rusqlite::types::Value> = Vec::with_capacity(keep.len() + 1);
-    vals.push(rusqlite::types::Value::Text(tournament.to_string()));
-    vals.extend(keep.iter().map(|&id| rusqlite::types::Value::Integer(id)));
-    conn.execute(&sql, rusqlite::params_from_iter(vals))?;
-    Ok(())
+    let keep_ids: HashSet<i64> = keep.iter().copied().collect();
+    let new_ids: HashSet<i64> = new.iter().copied().collect();
+    // One transaction, so the map, the reminders and the rows never disagree.
+    let tx = conn.unchecked_transaction()?;
+    let rows = tx
+        .prepare(
+            "SELECT id, begin_at_ms, date_only FROM matches
+             WHERE sport = 'tft' AND series_name = ?1",
+        )?
+        .query_map([tournament], |r| {
+            Ok(TftRow {
+                id: r.get(0)?,
+                begin_at_ms: r.get(1)?,
+                date_only: r.get::<_, i64>(2)? != 0,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let (kept, dropped): (Vec<TftRow>, Vec<TftRow>) =
+        rows.into_iter().partition(|r| keep_ids.contains(&r.id));
+    // A kept id that was moved away is back, so its move no longer applies.
+    for k in &kept {
+        tx.execute(
+            "DELETE FROM match_moves WHERE sport = 'tft' AND old_id = ?1",
+            [k.id],
+        )?;
+    }
+    let candidates: Vec<TftRow> = kept
+        .iter()
+        .copied()
+        .filter(|k| new_ids.contains(&k.id))
+        .collect();
+    let targets = move_targets(&dropped, &candidates, now_ms);
+    let start_of: HashMap<i64, i64> = kept.iter().map(|k| (k.id, k.begin_at_ms)).collect();
+    // Moves onto a dropped row are repointed to its target first, so a chain
+    // stays one hop.
+    for &(d, k) in &targets {
+        let begin = start_of[&k];
+        tx.execute(
+            "UPDATE match_moves SET new_id = ?2, begin_at_ms = ?3
+             WHERE sport = 'tft' AND new_id = ?1",
+            [d, k, begin],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO match_moves (sport, old_id, new_id, begin_at_ms)
+             VALUES ('tft', ?1, ?2, ?3)",
+            [d, k, begin],
+        )?;
+    }
+    tx.execute("DELETE FROM match_moves WHERE old_id = new_id", [])?;
+    // Every entry, not only this call's: the push sender arms from the
+    // snapshot, which can still hold a dropped row until the poll swaps it, so
+    // a reminder can land on a moved id after its move. OR IGNORE leaves a
+    // timer or exclusion the target already holds on the old id, and the
+    // DELETE clears it.
+    tx.execute_batch(
+        "UPDATE OR IGNORE reminders SET match_id = (
+            SELECT new_id FROM match_moves
+            WHERE sport = 'tft' AND old_id = reminders.match_id
+         )
+         WHERE sport = 'tft' AND sent = 0
+           AND match_id IN (SELECT old_id FROM match_moves WHERE sport = 'tft');
+         DELETE FROM reminders WHERE sport = 'tft' AND sent = 0
+           AND match_id IN (SELECT old_id FROM match_moves WHERE sport = 'tft');
+         UPDATE OR IGNORE exclusions SET match_id = (
+            SELECT new_id FROM match_moves
+            WHERE sport = 'tft' AND old_id = exclusions.match_id
+         )
+         WHERE sport = 'tft'
+           AND match_id IN (SELECT old_id FROM match_moves WHERE sport = 'tft');
+         DELETE FROM exclusions WHERE sport = 'tft'
+           AND match_id IN (SELECT old_id FROM match_moves WHERE sport = 'tft');",
+    )?;
+    // A timed row still ahead with no target keeps its reminders and
+    // exclusions, for when its id comes back.
+    let moved: HashSet<i64> = targets.iter().map(|&(d, _)| d).collect();
+    for d in &dropped {
+        if !moved.contains(&d.id) && (d.date_only || d.begin_at_ms <= now_ms) {
+            tx.execute(
+                "DELETE FROM reminders WHERE sport = 'tft' AND sent = 0 AND match_id = ?1",
+                [d.id],
+            )?;
+            tx.execute(
+                "DELETE FROM exclusions WHERE sport = 'tft' AND match_id = ?1",
+                [d.id],
+            )?;
+        }
+    }
+    // `exclude_match` never leaves an unsent timer on an opted-out match, but a
+    // push tick can arm a subscription's reminder on a row whose exclusion has
+    // just moved off it, and the moves above then carry that reminder onto the
+    // row now holding the exclusion.
+    tx.execute(
+        "DELETE FROM reminders WHERE sport = 'tft' AND sent = 0 AND EXISTS (
+            SELECT 1 FROM exclusions e
+            WHERE e.endpoint = reminders.endpoint AND e.match_id = reminders.match_id
+              AND e.sport = reminders.sport
+         )",
+        [],
+    )?;
+    for d in &dropped {
+        tx.execute(
+            "DELETE FROM matches WHERE sport = 'tft' AND id = ?1",
+            [d.id],
+        )?;
+    }
+    tx.commit()
 }
 
 /// Delete TFT rows sourced from Liquipedia, identified by their `liquipedia.net`
@@ -906,27 +1182,31 @@ pub fn add_reminder(conn: &Connection, r: &Reminder) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Replace every timer for one starred match with exactly `reminders` (all
-/// sharing endpoint/match/sport, one per lead offset). Clears any opt-out and
-/// drops stale *unsent* rows first, so changing a match's timer set leaves no
-/// orphans and never re-fires a timer that already went out. Atomic; a no-op on
-/// an empty slice.
+/// Replace every timer `endpoint` holds on one starred match with exactly
+/// `reminders` (all on that match, one per lead offset). Clears any opt-out
+/// and drops stale *unsent* rows first, so changing a match's timer set leaves
+/// no orphans and never re-fires a timer that already went out. An empty slice
+/// leaves only the sent rows: a star whose every timer has passed asks for
+/// none. Atomic.
 ///
 /// # Errors
 ///
 /// Returns a `rusqlite::Error` if the underlying SQLite call fails.
-pub fn set_match_reminders(conn: &Connection, reminders: &[Reminder]) -> rusqlite::Result<()> {
-    let Some(first) = reminders.first() else {
-        return Ok(());
-    };
+pub fn set_match_reminders(
+    conn: &Connection,
+    endpoint: &str,
+    match_id: i64,
+    sport: &str,
+    reminders: &[Reminder],
+) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM exclusions WHERE endpoint=?1 AND match_id=?2 AND sport=?3",
-        params![first.endpoint, first.match_id, first.sport],
+        params![endpoint, match_id, sport],
     )?;
     tx.execute(
         "DELETE FROM reminders WHERE endpoint=?1 AND match_id=?2 AND sport=?3 AND sent=0",
-        params![first.endpoint, first.match_id, first.sport],
+        params![endpoint, match_id, sport],
     )?;
     // Insert-if-absent so an already-sent timer for one of these offsets stays
     // sent (the stale unsent ones were just cleared, so this re-arms the rest).
@@ -1436,25 +1716,47 @@ pub fn delete_unsent_reminders_by_scope(
 }
 
 /// Remove everything an endpoint is signed up for — all subscriptions, all
-/// (unsent) reminders, and all opt-outs. Backs "clear all".
+/// opt-outs, and the unsent reminders on every match but those in `keep`
+/// (`(match id, sport slug)`). Clearing everything keeps nothing; a browser
+/// re-arming its state keeps its stars, since `crate::server::add_reminder`
+/// replaces a star's timers only while its match is in the snapshot, and a
+/// match briefly missing from it would otherwise lose them.
 ///
 /// # Errors
 ///
 /// Returns a `rusqlite::Error` if the underlying SQLite call fails.
-pub fn clear_endpoint(conn: &Connection, endpoint: &str) -> rusqlite::Result<()> {
-    conn.execute(
+pub fn clear_endpoint(
+    conn: &Connection,
+    endpoint: &str,
+    keep: &[(i64, String)],
+) -> rusqlite::Result<()> {
+    let keep: HashSet<(i64, &str)> = keep.iter().map(|(id, s)| (*id, s.as_str())).collect();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "DELETE FROM subscriptions WHERE endpoint = ?1",
         params![endpoint],
     )?;
-    conn.execute(
-        "DELETE FROM reminders WHERE endpoint = ?1 AND sent = 0",
-        params![endpoint],
-    )?;
-    conn.execute(
+    tx.execute(
         "DELETE FROM exclusions WHERE endpoint = ?1",
         params![endpoint],
     )?;
-    Ok(())
+    {
+        let pending: Vec<(i64, String)> = tx
+            .prepare(
+                "SELECT DISTINCT match_id, sport FROM reminders WHERE endpoint = ?1 AND sent = 0",
+            )?
+            .query_map(params![endpoint], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut delete = tx.prepare(
+            "DELETE FROM reminders WHERE endpoint = ?1 AND match_id = ?2 AND sport = ?3 AND sent = 0",
+        )?;
+        for (id, sport) in &pending {
+            if !keep.contains(&(*id, sport.as_str())) {
+                delete.execute(params![endpoint, id, sport])?;
+            }
+        }
+    }
+    tx.commit()
 }
 
 #[cfg(test)]
@@ -1496,6 +1798,7 @@ mod tests {
             mlb_series: None,
             motor_result_ref: None,
             live_detail: String::new(),
+            date_only: false,
             league_slug: Some("league-of-legends-lck".into()),
             series_slug: None,
             tournament_slug: Some("lck-spring".into()),
@@ -1605,7 +1908,7 @@ mod tests {
         )
         .unwrap();
         // Keep only the current rows for X.
-        replace_tft_tournament(&conn, "X", &[2, 3]).unwrap();
+        replace_tft_tournament(&conn, "X", &[2, 3], &[2, 3], ms).unwrap();
         let ids: Vec<i64> = load_all(&conn).unwrap().iter().map(|m| m.id).collect();
         assert!(!ids.contains(&1), "tier-3 ghost dropped");
         assert!(ids.contains(&2) && ids.contains(&3), "current rows kept");
@@ -1613,6 +1916,605 @@ mod tests {
         assert!(
             ids.contains(&20),
             "non-TFT row with same series_name untouched"
+        );
+    }
+
+    /// A row of TFT tournament `tournament` starting at `at_ms`.
+    fn tft_row(id: i64, tournament: &str, at_ms: i64, date_only: bool) -> NormalizedMatch {
+        let mut m = sample(id, Timestamp::from_millisecond(at_ms).unwrap());
+        m.sport = Sport::Tft;
+        m.league = "TFT".into();
+        m.series_name = tournament.into();
+        m.date_only = date_only;
+        m
+    }
+
+    fn tft_reminder(id: i64, endpoint: &str) -> Reminder {
+        Reminder {
+            sport: "tft".into(),
+            endpoint: endpoint.into(),
+            ..reminder(id)
+        }
+    }
+
+    /// An `(endpoint, match_id, sport)` key, as reminders and exclusions are listed.
+    fn key(endpoint: &str, id: i64, sport: &str) -> (String, i64, String) {
+        (endpoint.into(), id, sport.into())
+    }
+
+    fn reminder_keys(conn: &Connection) -> Vec<(String, i64, String)> {
+        let mut keys: Vec<_> = all_reminders(conn)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.endpoint, r.match_id, r.sport))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn exclusion_keys(conn: &Connection) -> Vec<(String, i64, String)> {
+        let mut keys: Vec<_> = list_exclusions(conn).unwrap().into_iter().collect();
+        keys.sort();
+        keys
+    }
+
+    fn tft_move(old_id: i64, new_id: i64) -> (String, i64, i64) {
+        ("tft".into(), old_id, new_id)
+    }
+
+    fn moves(conn: &Connection) -> Vec<(String, i64, i64)> {
+        let mut stmt = conn
+            .prepare("SELECT sport, old_id, new_id FROM match_moves ORDER BY sport, old_id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// Each entry's old id and the start it ages out by.
+    fn move_starts(conn: &Connection) -> Vec<(i64, i64)> {
+        let mut stmt = conn
+            .prepare("SELECT old_id, begin_at_ms FROM match_moves ORDER BY sport, old_id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    const HOUR_MS: i64 = 3_600_000;
+
+    /// Midnight UTC two days after `ms`, so rows placed from it sit on a known
+    /// UTC day that is still ahead.
+    fn utc_day_after_tomorrow(ms: i64) -> i64 {
+        ms - ms.rem_euclid(86_400_000) + 2 * 86_400_000
+    }
+
+    /// A TFT row starting `at` hours after the epoch.
+    fn timed(id: i64, at: i64) -> TftRow {
+        TftRow {
+            id,
+            begin_at_ms: at * HOUR_MS,
+            date_only: false,
+        }
+    }
+
+    /// A date-only TFT row anchored `at` hours after the epoch.
+    fn dated(id: i64, at: i64) -> TftRow {
+        TftRow {
+            date_only: true,
+            ..timed(id, at)
+        }
+    }
+
+    #[test]
+    fn move_targets_gives_a_timed_row_the_closest_timed_row() {
+        let d = timed(1, 100);
+        let one = |kept: &[TftRow]| move_targets(&[d], kept, 0);
+        assert_eq!(one(&[timed(2, 98), timed(3, 101)]), [(1, 3)]);
+        assert_eq!(one(&[timed(2, -1), timed(3, 105)]), [(1, 3)]);
+        // The closest row has started: the dropped row is matched to it and
+        // moves nowhere, rather than onto the next closest.
+        assert_eq!(
+            move_targets(&[timed(1, 1)], &[timed(2, -1), timed(3, 5)], 0),
+            []
+        );
+        // The window is 13 h either way, exclusive.
+        assert_eq!(one(&[timed(2, 113)]), []);
+        assert_eq!(one(&[timed(2, 87)]), []);
+        // A timed row moves only onto a timed one.
+        assert_eq!(one(&[dated(2, 101), timed(3, 106)]), [(1, 3)]);
+        assert_eq!(one(&[dated(2, 101)]), []);
+        // A tie goes to the earlier row, then the lower id.
+        assert_eq!(one(&[timed(3, 102), timed(2, 98)]), [(1, 2)]);
+        assert_eq!(one(&[timed(5, 101), timed(4, 101)]), [(1, 4)]);
+        // A started row moves nowhere.
+        assert_eq!(move_targets(&[timed(1, -1)], &[timed(2, 1)], 0), []);
+    }
+
+    #[test]
+    fn move_targets_gives_each_kept_row_to_one_dropped_row() {
+        // The earlier dropped row takes the row both are closest to.
+        assert_eq!(
+            move_targets(
+                &[timed(2, 101), timed(1, 100)],
+                &[timed(10, 101), timed(11, 110)],
+                0
+            ),
+            [(1, 10), (2, 11)]
+        );
+        // Dropped rows at the same start go in id order.
+        assert_eq!(
+            move_targets(&[timed(2, 100), timed(1, 100)], &[timed(10, 100)], 0),
+            [(1, 10)]
+        );
+    }
+
+    /// Midnight UTC of a day D, in hours: `D + 12` is a date-only row's anchor.
+    const D: i64 = 40 * 24;
+
+    #[test]
+    fn move_targets_matches_before_it_looks_at_the_clock() {
+        // An EU day at 17:00 UTC, first listed after its noon anchor has passed:
+        // its own row still takes it, and the next date, not listed yet, gets
+        // nothing.
+        assert_eq!(
+            move_targets(
+                &[dated(1, D + 12), dated(2, D + 36)],
+                &[timed(11, D + 17)],
+                (D + 14) * HOUR_MS
+            ),
+            [(1, 11)]
+        );
+        // APAC: day 1's broadcast, 20:00 UTC the day before its date, has
+        // started, so day 1 moves nowhere and the later days keep their own.
+        assert_eq!(
+            move_targets(
+                &[dated(1, D + 12), dated(2, D + 36), dated(3, D + 60)],
+                &[timed(11, D - 4), timed(12, D + 20), timed(13, D + 44)],
+                D * HOUR_MS
+            ),
+            [(2, 12), (3, 13)]
+        );
+    }
+
+    #[test]
+    fn move_targets_gives_a_date_only_row_the_earliest_row_on_its_date() {
+        // A range row and the AMER evening broadcasts that replace it: Day 1 is
+        // 19:00 PT on D, 03:00 UTC the next day.
+        assert_eq!(
+            move_targets(
+                &[dated(1, D + 12)],
+                &[timed(2, D + 27), timed(3, D + 51), timed(4, D + 75)],
+                0
+            ),
+            [(1, 2)]
+        );
+        // Per-day rows replaced by AMER evenings go each to their own day.
+        let days = [dated(3, D + 60), dated(1, D + 12), dated(2, D + 36)];
+        assert_eq!(
+            move_targets(
+                &days,
+                &[timed(11, D + 27), timed(12, D + 51), timed(13, D + 75)],
+                0
+            ),
+            [(1, 11), (2, 12), (3, 13)]
+        );
+        // And by NZ mornings, 09:00 NZDT being 20:00 UTC the day before.
+        assert_eq!(
+            move_targets(
+                &days,
+                &[timed(11, D - 4), timed(12, D + 20), timed(13, D + 44)],
+                0
+            ),
+            [(1, 11), (2, 12), (3, 13)]
+        );
+        // The date runs from 25 h before the anchor up to 22 h after.
+        assert_eq!(
+            move_targets(&[dated(1, D + 12)], &[timed(2, D - 13)], 0),
+            [(1, 2)]
+        );
+        assert_eq!(
+            move_targets(&[dated(1, D + 12)], &[timed(2, D + 34)], 0),
+            []
+        );
+        assert_eq!(
+            move_targets(&[dated(1, D + 12)], &[timed(2, D + 35)], 0),
+            []
+        );
+        // A date-only row can move onto another.
+        assert_eq!(
+            move_targets(&[dated(1, D + 12)], &[dated(2, D + 12)], 0),
+            [(1, 2)]
+        );
+    }
+
+    #[test]
+    fn replace_tft_tournament_moves_reminders_and_exclusions_to_the_target_row() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let day0 = utc_day_after_tomorrow(ms);
+        let h = |n: i64| n * HOUR_MS;
+        upsert_and_prune(
+            &mut conn,
+            &[
+                // Dropped: the day's date-only range row, at noon UTC.
+                tft_row(1, "X", day0 + h(12), true),
+                // Kept: two broadcast rows on that date; it takes the earlier.
+                tft_row(2, "X", day0 + h(14), false),
+                tft_row(3, "X", day0 + h(9), false),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        // Exclusions go in first: `exclude_match` clears that endpoint's
+        // reminders on the row.
+        exclude_match(&conn, "c", 1, "tft").unwrap();
+        // "d" opted out of both rows, so the moved exclusion folds into row 3's.
+        exclude_match(&conn, "d", 1, "tft").unwrap();
+        exclude_match(&conn, "d", 3, "tft").unwrap();
+        // A LoL match that shares the dropped row's id keeps its own.
+        exclude_match(&conn, "e", 1, "lol").unwrap();
+        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
+        add_reminder(&conn, &tft_reminder(1, "b")).unwrap();
+        // "b" already holds the same timer on row 3.
+        add_reminder(&conn, &tft_reminder(3, "b")).unwrap();
+        add_reminder(&conn, &reminder(1)).unwrap();
+        replace_tft_tournament(&conn, "X", &[2, 3], &[2, 3], ms).unwrap();
+        assert_eq!(
+            reminder_keys(&conn),
+            [
+                key("a", 3, "tft"),
+                key("b", 3, "tft"),
+                key("https://push.example/x", 1, "lol"),
+            ]
+        );
+        assert_eq!(
+            exclusion_keys(&conn),
+            [key("c", 3, "tft"), key("d", 3, "tft"), key("e", 1, "lol")]
+        );
+        assert_eq!(moves(&conn), [tft_move(1, 3)]);
+    }
+
+    #[test]
+    fn replace_tft_tournament_drops_a_date_only_rows_reminders_without_a_target() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let day0 = utc_day_after_tomorrow(ms);
+        let h = |n: i64| n * HOUR_MS;
+        upsert_and_prune(
+            &mut conn,
+            &[
+                // Dropped: a date-only row whose nearest kept row is a day later,
+                // and a row that has started.
+                tft_row(1, "X", day0 + h(12), true),
+                tft_row(5, "X", ms - h(1), false),
+                // Kept: the next day, and a row just after the started one.
+                tft_row(2, "X", day0 + h(36), false),
+                tft_row(6, "X", ms + h(1), false),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        exclude_match(&conn, "c", 1, "tft").unwrap();
+        exclude_match(&conn, "c", 5, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
+        add_reminder(&conn, &tft_reminder(5, "a")).unwrap();
+        add_reminder(&conn, &tft_reminder(1, "s")).unwrap();
+        mark_reminder_sent(&conn, "s", 1, "tft", 900_000).unwrap();
+        replace_tft_tournament(&conn, "X", &[2, 6], &[2, 6], ms).unwrap();
+        assert_eq!(reminder_keys(&conn), [key("s", 1, "tft")]);
+        assert_eq!(exclusion_keys(&conn), []);
+        assert_eq!(moves(&conn), []);
+    }
+
+    #[test]
+    fn replace_tft_tournament_leaves_a_timed_rows_reminders_without_a_timed_target() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let h = |n: i64| n * HOUR_MS;
+        upsert_and_prune(
+            &mut conn,
+            &[
+                tft_row(1, "X", ms + h(20), false),
+                tft_row(2, "X", ms + h(21), true),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        exclude_match(&conn, "c", 1, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
+        replace_tft_tournament(&conn, "X", &[2], &[2], ms).unwrap();
+        assert_eq!(reminder_keys(&conn), [key("a", 1, "tft")]);
+        assert_eq!(exclusion_keys(&conn), [key("c", 1, "tft")]);
+        assert_eq!(moves(&conn), []);
+    }
+
+    #[test]
+    fn replace_tft_tournament_collapses_chains_and_survives_a_flake() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let h = |n: i64| n * HOUR_MS;
+        let (a, b, c) = (
+            tft_row(1, "X", ms + h(50), false),
+            tft_row(2, "X", ms + h(51), false),
+            tft_row(3, "X", ms + h(52), false),
+        );
+        // A row is new when it wasn't stored before the poll, as the poller
+        // reads it off the snapshot.
+        let poll = |conn: &mut Connection, rows: &[NormalizedMatch]| {
+            let before: HashSet<i64> = load_all(conn).unwrap().iter().map(|m| m.id).collect();
+            upsert_and_prune(conn, rows, ms, cutoff, &[]).unwrap();
+            let keep: Vec<i64> = rows.iter().map(|m| m.id).collect();
+            let new: Vec<i64> = keep
+                .iter()
+                .copied()
+                .filter(|id| !before.contains(id))
+                .collect();
+            replace_tft_tournament(conn, &rows[0].series_name, &keep, &new, ms).unwrap();
+        };
+        poll(&mut conn, std::slice::from_ref(&a));
+        exclude_match(&conn, "c", 1, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
+        poll(&mut conn, std::slice::from_ref(&b));
+        assert_eq!(reminder_keys(&conn), [key("a", 2, "tft")]);
+        assert_eq!(exclusion_keys(&conn), [key("c", 2, "tft")]);
+        assert_eq!(moves(&conn), [tft_move(1, 2)]);
+        poll(&mut conn, std::slice::from_ref(&c));
+        assert_eq!(reminder_keys(&conn), [key("a", 3, "tft")]);
+        assert_eq!(exclusion_keys(&conn), [key("c", 3, "tft")]);
+        assert_eq!(moves(&conn), [tft_move(1, 3), tft_move(2, 3)]);
+        assert_eq!(move_starts(&conn), [(1, ms + h(52)), (2, ms + h(52))]);
+        // A is back: its own entry goes, and the others now lead to it.
+        poll(&mut conn, std::slice::from_ref(&a));
+        assert_eq!(reminder_keys(&conn), [key("a", 1, "tft")]);
+        assert_eq!(exclusion_keys(&conn), [key("c", 1, "tft")]);
+        assert_eq!(moves(&conn), [tft_move(2, 1), tft_move(3, 1)]);
+        assert_eq!(move_starts(&conn), [(2, ms + h(50)), (3, ms + h(50))]);
+
+        // One poll loses the broadcast times, so the tournament comes back as a
+        // single date-only range row; the next poll has them again.
+        let mut conn = open(":memory:").unwrap();
+        let day0 = utc_day_after_tomorrow(ms);
+        let d1 = tft_row(11, "Y", day0 + h(10), false);
+        let d2 = tft_row(12, "Y", day0 + h(34), false);
+        let range = tft_row(13, "Y", day0 + h(12), true);
+        poll(&mut conn, &[d1.clone(), d2.clone()]);
+        exclude_match(&conn, "c", 12, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(11, "a")).unwrap();
+        add_reminder(&conn, &tft_reminder(12, "a")).unwrap();
+        let held_reminders = [key("a", 11, "tft"), key("a", 12, "tft")];
+        let held_exclusions = [key("c", 12, "tft")];
+        poll(&mut conn, std::slice::from_ref(&range));
+        assert_eq!(reminder_keys(&conn), held_reminders);
+        assert_eq!(exclusion_keys(&conn), held_exclusions);
+        assert_eq!(moves(&conn), []);
+        poll(&mut conn, &[d1, d2]);
+        assert_eq!(reminder_keys(&conn), held_reminders);
+        assert_eq!(exclusion_keys(&conn), held_exclusions);
+        // The range row's own entry, for a browser that starred it during the flake.
+        assert_eq!(moves(&conn), [tft_move(13, 11)]);
+    }
+
+    #[test]
+    fn replace_tft_tournament_moves_a_reminder_armed_on_a_moved_id_later() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let h = |n: i64| n * HOUR_MS;
+        upsert_and_prune(
+            &mut conn,
+            &[
+                tft_row(1, "X", ms + h(20), false),
+                tft_row(2, "X", ms + h(21), false),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        replace_tft_tournament(&conn, "X", &[2], &[2], ms).unwrap();
+        // The push sender arms from the snapshot, which still holds row 1 until
+        // the poll swaps it.
+        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
+        replace_tft_tournament(&conn, "X", &[2], &[], ms).unwrap();
+        assert_eq!(reminder_keys(&conn), [key("a", 2, "tft")]);
+        assert_eq!(exclusion_keys(&conn), []);
+        assert_eq!(moves(&conn), [tft_move(1, 2)]);
+    }
+
+    #[test]
+    fn replace_tft_tournament_maps_each_day_to_its_own_new_row() {
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let day0 = utc_day_after_tomorrow(ms);
+        let h = |n: i64| n * HOUR_MS;
+        let days = [
+            tft_row(1, "X", day0 + h(12), true),
+            tft_row(2, "X", day0 + h(36), true),
+            tft_row(3, "X", day0 + h(60), true),
+        ];
+        let setup = || {
+            let mut conn = open(":memory:").unwrap();
+            upsert_and_prune(&mut conn, &days, ms, cutoff, &[]).unwrap();
+            for id in [1, 2, 3] {
+                add_reminder(&conn, &tft_reminder(id, "a")).unwrap();
+            }
+            conn
+        };
+        // Every day comes back from the broadcast feed under a new id, at
+        // 17:00 UTC on its date.
+        let mut conn = setup();
+        upsert_and_prune(
+            &mut conn,
+            &[
+                tft_row(11, "X", day0 + h(17), false),
+                tft_row(12, "X", day0 + h(41), false),
+                tft_row(13, "X", day0 + h(65), false),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        replace_tft_tournament(&conn, "X", &[11, 12, 13], &[11, 12, 13], ms).unwrap();
+        assert_eq!(
+            moves(&conn),
+            [tft_move(1, 11), tft_move(2, 12), tft_move(3, 13)]
+        );
+        assert_eq!(
+            reminder_keys(&conn),
+            [
+                key("a", 11, "tft"),
+                key("a", 12, "tft"),
+                key("a", 13, "tft")
+            ]
+        );
+        // Day 1 keeps its id: the other days still reach their own new rows.
+        let mut conn = setup();
+        upsert_and_prune(
+            &mut conn,
+            &[
+                tft_row(1, "X", day0 + h(17), false),
+                tft_row(12, "X", day0 + h(41), false),
+                tft_row(13, "X", day0 + h(65), false),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        replace_tft_tournament(&conn, "X", &[1, 12, 13], &[12, 13], ms).unwrap();
+        assert_eq!(moves(&conn), [tft_move(2, 12), tft_move(3, 13)]);
+        assert_eq!(
+            reminder_keys(&conn),
+            [key("a", 1, "tft"), key("a", 12, "tft"), key("a", 13, "tft")]
+        );
+    }
+
+    #[test]
+    fn replace_tft_tournament_moves_nothing_onto_a_day_that_kept_its_id() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let day0 = utc_day_after_tomorrow(ms);
+        let h = |n: i64| n * HOUR_MS;
+        upsert_and_prune(
+            &mut conn,
+            &[
+                tft_row(1, "X", day0 + h(12), true),
+                tft_row(2, "X", day0 + h(36), true),
+                tft_row(3, "X", day0 + h(60), true),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        exclude_match(&conn, "c", 3, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
+        add_reminder(&conn, &tft_reminder(2, "b")).unwrap();
+        // The broadcast feed lists Day 1 alone, at 17:00 UTC: it keeps its id
+        // and is re-timed, so it replaces neither later day.
+        upsert_and_prune(
+            &mut conn,
+            &[tft_row(1, "X", day0 + h(17), false)],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        replace_tft_tournament(&conn, "X", &[1], &[], ms).unwrap();
+        assert_eq!(reminder_keys(&conn), [key("a", 1, "tft")]);
+        assert_eq!(exclusion_keys(&conn), []);
+        assert_eq!(moves(&conn), []);
+    }
+
+    #[test]
+    fn replace_tft_tournament_drops_a_moved_reminder_on_an_excluded_row() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let day0 = utc_day_after_tomorrow(ms);
+        let h = |n: i64| n * HOUR_MS;
+        upsert_and_prune(
+            &mut conn,
+            &[
+                tft_row(13, "Y", day0 + h(12), true),
+                tft_row(11, "Y", day0 + h(10), false),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        exclude_match(&conn, "a", 13, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(11, "b")).unwrap();
+        replace_tft_tournament(&conn, "Y", &[11], &[11], ms).unwrap();
+        assert_eq!(exclusion_keys(&conn), [key("a", 11, "tft")]);
+        // The snapshot still holds row 13 until the poll swaps it, so a push tick
+        // expands "a"'s subscription onto it, where no exclusion stands now.
+        add_reminder_if_absent(&conn, &tft_reminder(13, "a")).unwrap();
+        replace_tft_tournament(&conn, "Y", &[11], &[], ms).unwrap();
+        assert_eq!(exclusion_keys(&conn), [key("a", 11, "tft")]);
+        assert_eq!(reminder_keys(&conn), [key("b", 11, "tft")]);
+    }
+
+    #[test]
+    fn match_moves_outlive_their_target_row_until_it_ages_out() {
+        let mut conn = open(":memory:").unwrap();
+        let ms = Timestamp::now().as_millisecond();
+        let cutoff = ms - 30 * 24 * HOUR_MS;
+        let h = |n: i64| n * HOUR_MS;
+        upsert_and_prune(
+            &mut conn,
+            &[
+                tft_row(1, "X", ms + h(10), false),
+                tft_row(2, "X", ms + h(11), false),
+                tft_row(3, "Y", ms + h(100), false),
+                tft_row(4, "Y", ms + h(101), false),
+                tft_row(5, "Y", ms + h(130), false),
+                tft_row(6, "Y", ms + h(131), false),
+            ],
+            ms,
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        replace_tft_tournament(&conn, "X", &[2], &[2], ms).unwrap();
+        replace_tft_tournament(&conn, "Y", &[4, 6], &[4, 6], ms).unwrap();
+        let all = [tft_move(1, 2), tft_move(3, 4), tft_move(5, 6)];
+        assert_eq!(moves(&conn), all);
+        // Row 4 drops with no timed row near it and keeps its reminders for when
+        // its id comes back, so a browser still starring row 3 must still reach it.
+        replace_tft_tournament(&conn, "Y", &[6], &[], ms).unwrap();
+        assert_eq!(moves(&conn), all);
+        // A cutoff past row 2's start ages out the entry leading to it.
+        upsert_and_prune(&mut conn, &[], ms, ms + h(50), &[]).unwrap();
+        assert_eq!(moves(&conn), [tft_move(3, 4), tft_move(5, 6)]);
+        let asked = [
+            ("tft".to_string(), 1),
+            ("tft".to_string(), 3),
+            ("lol".to_string(), 5),
+        ];
+        assert_eq!(
+            match_moves_for(&conn, &asked).unwrap(),
+            [MatchMove {
+                sport: "tft".into(),
+                old_id: 3,
+                new_id: 4,
+            }]
         );
     }
 
@@ -1718,6 +2620,62 @@ mod tests {
                 .motor_result_ref
                 .is_none()
         );
+    }
+
+    #[test]
+    fn date_only_round_trips() {
+        let mut conn = open(":memory:").unwrap();
+        let now = Timestamp::now();
+        let cutoff = (now - SignedDuration::from_hours(30 * 24)).as_millisecond();
+        let mut dated = sample(1, now);
+        dated.date_only = true;
+        let timed = sample(2, now);
+        upsert_and_prune(
+            &mut conn,
+            &[dated, timed],
+            now.as_millisecond(),
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        let all = load_all(&conn).unwrap();
+        let flag = |id: i64| all.iter().find(|m| m.id == id).unwrap().date_only;
+        assert!(flag(1));
+        assert!(!flag(2));
+        // A later poll that learns a real time clears the flag.
+        let mut learned = sample(1, now);
+        learned.date_only = false;
+        upsert_and_prune(&mut conn, &[learned], now.as_millisecond(), cutoff, &[]).unwrap();
+        let all = load_all(&conn).unwrap();
+        assert!(!all.iter().find(|m| m.id == 1).unwrap().date_only);
+    }
+
+    #[test]
+    fn mark_legacy_date_only_marks_only_noon_tft_rows() {
+        let mut conn = open(":memory:").unwrap();
+        let now = Timestamp::now();
+        let cutoff = (now - SignedDuration::from_hours(30 * 24)).as_millisecond();
+        let noon: Timestamp = "2999-05-08T12:00:00Z".parse().unwrap();
+        let mut at_noon = sample(1, noon);
+        at_noon.sport = Sport::Tft;
+        let mut past_noon = sample(2, noon + SignedDuration::from_secs(1));
+        past_noon.sport = Sport::Tft;
+        let mut lol = sample(3, noon);
+        lol.sport = Sport::Lol;
+        upsert_and_prune(
+            &mut conn,
+            &[at_noon, past_noon, lol],
+            now.as_millisecond(),
+            cutoff,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(mark_legacy_date_only(&conn).unwrap(), 1);
+        let all = load_all(&conn).unwrap();
+        let flag = |id: i64| all.iter().find(|m| m.id == id).unwrap().date_only;
+        assert!(flag(1));
+        assert!(!flag(2));
+        assert!(!flag(3));
     }
 
     #[test]
@@ -2146,12 +3104,19 @@ mod tests {
             r.notify_at_ms = begin - lead;
             rs.push(r);
         }
-        set_match_reminders(&conn, &rs).unwrap();
+        let ep = "https://push.example/x";
+        set_match_reminders(&conn, ep, 7, "lol", &rs).unwrap();
         assert_eq!(stored_leads(&conn, 7), vec![900_000, 3_600_000, 86_400_000]);
 
         // Re-set with a smaller set → the dropped timers' unsent rows are removed.
-        set_match_reminders(&conn, &rs[..1]).unwrap();
+        set_match_reminders(&conn, ep, 7, "lol", &rs[..1]).unwrap();
         assert_eq!(stored_leads(&conn, 7), vec![86_400_000]);
+
+        // No timer still ahead: the unsent rows go and a sent one stays.
+        set_match_reminders(&conn, ep, 7, "lol", &rs).unwrap();
+        mark_reminder_sent(&conn, ep, 7, "lol", 3_600_000).unwrap();
+        set_match_reminders(&conn, ep, 7, "lol", &[]).unwrap();
+        assert_eq!(stored_leads(&conn, 7), vec![3_600_000]);
     }
 
     #[test]
@@ -2526,9 +3491,51 @@ mod tests {
             },
         )
         .unwrap();
-        clear_endpoint(&conn, "https://push.example/x").unwrap();
+        clear_endpoint(&conn, "https://push.example/x", &[]).unwrap();
         assert_eq!(due_reminders(&conn, 1000).unwrap().len(), 0);
         assert_eq!(list_subscriptions(&conn).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn clear_endpoint_spares_the_kept_matches_unsent_reminders() {
+        let conn = open(":memory:").unwrap();
+        let ep = "https://push.example/x";
+        let sub = |endpoint: &str| Subscription {
+            endpoint: endpoint.into(),
+            p256dh: "p".into(),
+            auth: "a".into(),
+            scope_kind: "sport".into(),
+            scope_sport: String::new(),
+            scope_value: "tft".into(),
+            lead_ms: 0,
+            lead_list: vec![0],
+            tz: String::new(),
+            hour24: false,
+        };
+        add_subscription(&conn, &sub(ep)).unwrap();
+        add_subscription(&conn, &sub("other")).unwrap();
+        exclude_match(&conn, ep, 5, "tft").unwrap();
+        exclude_match(&conn, "other", 5, "tft").unwrap();
+        // Kept: a star on TFT row 1.
+        add_reminder(&conn, &tft_reminder(1, ep)).unwrap();
+        // Not kept: another row, and a LoL match sharing the kept id.
+        add_reminder(&conn, &tft_reminder(2, ep)).unwrap();
+        add_reminder(&conn, &reminder(1)).unwrap();
+        add_reminder(&conn, &tft_reminder(3, ep)).unwrap();
+        mark_reminder_sent(&conn, ep, 3, "tft", 900_000).unwrap();
+        add_reminder(&conn, &tft_reminder(2, "other")).unwrap();
+        clear_endpoint(&conn, ep, &[(1, "tft".into())]).unwrap();
+        assert_eq!(
+            reminder_keys(&conn),
+            [key(ep, 1, "tft"), key(ep, 3, "tft"), key("other", 2, "tft")]
+        );
+        assert_eq!(exclusion_keys(&conn), [key("other", 5, "tft")]);
+        let subs: Vec<String> = list_subscriptions(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.endpoint)
+            .collect();
+        assert_eq!(subs, ["other"]);
     }
 
     #[test]

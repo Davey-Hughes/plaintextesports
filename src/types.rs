@@ -546,6 +546,17 @@ pub struct ReminderReq {
     pub hour24: bool,
 }
 
+/// A TFT row replaced by another when CompeteTFT stopped deriving it (see
+/// `store::replace_tft_tournament`): a browser rewrites the stars, exclusions
+/// and timer overrides it keeps on `old_id` to `new_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchMove {
+    /// The sport slug, as `reminders.sport` stores it.
+    pub sport: String,
+    pub old_id: i64,
+    pub new_id: i64,
+}
+
 /// Subscribe/unsubscribe to a whole sport or event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscribeReq {

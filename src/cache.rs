@@ -3094,6 +3094,24 @@ fn retain_configured_tiers(matches: &mut Vec<NormalizedMatch>, cfg: &Config) {
     });
 }
 
+/// Each TFT tournament's ids in this poll as `(keep, new)`, `new` being those
+/// absent from `before`, the TFT ids held ahead of the poll. Only a new row
+/// can replace a dropped one (see `store::replace_tft_tournament`).
+fn tft_poll_ids<'a>(
+    fresh: &'a [NormalizedMatch],
+    before: &std::collections::HashSet<i64>,
+) -> HashMap<&'a str, (Vec<i64>, Vec<i64>)> {
+    let mut ids: HashMap<&str, (Vec<i64>, Vec<i64>)> = HashMap::new();
+    for m in fresh.iter().filter(|m| m.sport == Sport::Tft) {
+        let (keep, new) = ids.entry(m.series_name.as_str()).or_default();
+        keep.push(m.id);
+        if !before.contains(&m.id) {
+            new.push(m.id);
+        }
+    }
+    ids
+}
+
 /// Persist freshly polled matches (if a store is present) and refresh the
 /// in-memory snapshot. Synchronous — no `.await` while touching the DB.
 /// The per-match fields a poll carries that the DB does not persist, so they
@@ -3168,23 +3186,30 @@ fn apply_poll(
                     // Reconcile TFT per tournament, but ONLY once the upsert has
                     // committed — else the keep-ids aren't in the DB yet and the
                     // DELETE would wipe the tournament. Unconditional otherwise:
-                    // CompeteTFT is the sole TFT source and enumerates a tournament
-                    // completely each cycle, so rows it no longer lists are genuinely
-                    // gone rather than merely absent from this cycle's half of a
-                    // partial feed.
-                    let mut tft_keep: std::collections::HashMap<&str, Vec<i64>> =
-                        std::collections::HashMap::new();
-                    for m in &fresh {
-                        if m.sport == Sport::Tft {
-                            tft_keep
-                                .entry(m.series_name.as_str())
-                                .or_default()
-                                .push(m.id);
-                        }
-                    }
-                    for (tournament, keep) in &tft_keep {
-                        if let Err(e) = crate::store::replace_tft_tournament(conn, tournament, keep)
-                        {
+                    // CompeteTFT is the sole TFT source, and each cycle derives
+                    // every discovered tournament's whole current row set
+                    // (`competetft_cycle`), so a row the cycle no longer derives is
+                    // dropped. That includes a day the broadcast feed has not
+                    // listed yet: once listed, it comes back under the same id when
+                    // its label matches the one it had (`derive_sessions`).
+                    // The snapshot is swapped only below, so it still holds the
+                    // TFT rows from before this poll.
+                    let before: std::collections::HashSet<i64> = {
+                        let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
+                        snap.matches
+                            .iter()
+                            .filter(|m| m.sport == Sport::Tft)
+                            .map(|m| m.id)
+                            .collect()
+                    };
+                    for (tournament, (keep, new)) in &tft_poll_ids(&fresh, &before) {
+                        if let Err(e) = crate::store::replace_tft_tournament(
+                            conn,
+                            tournament,
+                            keep,
+                            new,
+                            now.as_millisecond(),
+                        ) {
                             leptos::logging::log!("tft reconcile failed for {tournament}: {e}");
                         }
                     }
@@ -5193,7 +5218,11 @@ pub fn reschedule_plan(
         } else {
             for r in &unsent {
                 let seed = reminder_seed(m, r.lead_ms, &tz, r.hour24);
-                if (r.notify_at_ms - seed.notify_at_ms).abs() >= RESCHEDULE_EPSILON_MS {
+                // A different link means `replace_tft_tournament` moved the
+                // reminder to another row, which can start at the same time.
+                if (r.notify_at_ms - seed.notify_at_ms).abs() >= RESCHEDULE_EPSILON_MS
+                    || r.url != seed.url
+                {
                     plan.updates.push(reschedule_to(r, &seed));
                 }
             }
@@ -6094,6 +6123,7 @@ fn demo_match(
         mlb_series: None,
         motor_result_ref: None,
         live_detail: String::new(),
+        date_only: false,
     }
 }
 
@@ -8233,7 +8263,28 @@ mod tests {
             mlb_series: None,
             motor_result_ref: None,
             live_detail: String::new(),
+            date_only: false,
         }
+    }
+
+    #[test]
+    fn tft_poll_ids_marks_only_ids_missing_from_the_snapshot_as_new() {
+        let now = Timestamp::now();
+        let tft = |id: i64, tournament: &str| {
+            let mut m = at(now, MatchStatus::Upcoming);
+            m.id = id;
+            m.sport = Sport::Tft;
+            m.series_name = tournament.into();
+            m
+        };
+        let mut lol = at(now, MatchStatus::Upcoming);
+        lol.id = 4;
+        let fresh = [tft(1, "X"), tft(2, "X"), tft(3, "Y"), lol];
+        let before = std::collections::HashSet::from([1]);
+        let ids = tft_poll_ids(&fresh, &before);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids["X"], (vec![1, 2], vec![2]));
+        assert_eq!(ids["Y"], (vec![3], vec![3]));
     }
 
     #[test]
@@ -9646,7 +9697,7 @@ mod tests {
             notify_at_ms,
             title: "A vs B".into(),
             body: "X · old-time".into(),
-            url: "u".into(),
+            url: crate::types::match_path(Sport::Cs2, 1),
             sport: "cs2".into(),
             league: "X".into(),
             team_a: "A".into(),
@@ -9660,6 +9711,17 @@ mod tests {
 
     fn match_at(begin_ms: i64, status: MatchStatus) -> NormalizedMatch {
         at(Timestamp::from_millisecond(begin_ms).unwrap(), status)
+    }
+
+    #[test]
+    fn reschedule_relinks_a_reminder_moved_to_a_row_at_the_same_time() {
+        let begin = NOW_MS + 60 * MIN_MS;
+        let m = match_at(begin, MatchStatus::Upcoming);
+        let mut r = rem(15 * MIN_MS, begin - 15 * MIN_MS);
+        r.url = "/match/tft/2".into();
+        let plan = reschedule_plan(&[r], std::slice::from_ref(&m), NOW_MS);
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].url, crate::types::match_path(m.sport, m.id));
     }
 
     #[test]

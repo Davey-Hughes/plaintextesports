@@ -557,14 +557,49 @@ pub fn App() -> impl IntoView {
             // Reconcile the server's reminders for this browser with the just-loaded
             // local state, so the DB never drifts from localStorage (no-op unless
             // push is configured and already granted — it never prompts on load).
-            reconcile_notifications(
-                subscribed.get_untracked(),
-                starred.get_untracked(),
-                excluded.get_untracked(),
-                global_timers.get_untracked(),
-                overrides.get_untracked(),
-                vapid.get_untracked(),
+            // Follow any TFT rows the poller replaced before reconciling:
+            // reconcile replaces the server's exclusions and star timers with
+            // these sets, so an id left on a replaced row would undo the
+            // server-side move.
+            let ids = movable_ids(
+                &starred.get_untracked(),
+                &excluded.get_untracked(),
+                &overrides.get_untracked(),
             );
+            let reconcile = move || {
+                reconcile_notifications(
+                    subscribed.get_untracked(),
+                    starred.get_untracked(),
+                    excluded.get_untracked(),
+                    global_timers.get_untracked(),
+                    overrides.get_untracked(),
+                    vapid.get_untracked(),
+                );
+            };
+            if ids.is_empty() {
+                reconcile();
+            } else {
+                leptos::task::spawn_local(async move {
+                    // Without the moves, the sets may still name replaced rows,
+                    // and reconcile would clear what the poller moved off them:
+                    // the server keeps what the poller left until a later load.
+                    let Ok(moves) = crate::server::moved_matches(ids).await else {
+                        return;
+                    };
+                    let mut st = starred.get_untracked();
+                    let mut ex = excluded.get_untracked();
+                    let mut ov = overrides.get_untracked();
+                    if apply_match_moves(&moves, &mut st, &mut ex, &mut ov) {
+                        save_starred(&st);
+                        save_excluded(&ex);
+                        save_overrides(&ov);
+                        starred.set(st);
+                        excluded.set(ex);
+                        overrides.set(ov);
+                    }
+                    reconcile();
+                });
+            }
         }
     });
 

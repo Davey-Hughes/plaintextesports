@@ -54,10 +54,6 @@ pub struct CompeteEvent {
     pub event_type: String,
 }
 
-/// competetft `eventType`s that are actual broadcasts (as opposed to
-/// registration windows and ladder snapshots, which are separate `__typename`s).
-const BROADCAST_TYPES: &[&str] = &["TACTICIANS_CROWN", "REGIONAL_FINALS"];
-
 /// Pull the `"key":"value"` string field out of a flat JSON object slice.
 fn str_field(obj: &str, key: &str) -> Option<String> {
     let pat = format!("\"{key}\":\"");
@@ -68,7 +64,9 @@ fn str_field(obj: &str, key: &str) -> Option<String> {
 
 /// Parse the `/en-US/schedule` page into TFT broadcast events. Non-broadcast
 /// milestones (registration, ladder/cup snapshots) are different `__typename`s
-/// and are ignored; so are non-`tft` sports.
+/// and are ignored; so are non-`tft` sports. Every `eventType` is kept: each
+/// circuit has its own (Trials, Pro Circuit cups, …), and a broadcast dropped
+/// here leaves its tournament on `derive_sessions`'s date-only fallback.
 #[must_use]
 pub fn parse_schedule(html: &str) -> Vec<CompeteEvent> {
     parse_schedule_blob(&rsc_blob(html))
@@ -99,9 +97,6 @@ pub fn parse_schedule_blob(blob: &str) -> Vec<CompeteEvent> {
         ) else {
             continue;
         };
-        if !BROADCAST_TYPES.contains(&event_type.as_str()) {
-            continue;
-        }
         let Ok(date) = date.parse::<Timestamp>() else {
             continue;
         };
@@ -224,7 +219,8 @@ pub fn parse_date_range(text: &str) -> Option<DateRange> {
 }
 
 /// One stage tab of a tournament: its stage id (joins to a schedule event), its
-/// display title ("Day 1"/"Finals"), and the published-sheet key + gid it links.
+/// display title ("Day 1"/"Finals"), and the published-sheet key + gid it links
+/// (`sheet_key` empty when the tab links somewhere else).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompeteStage {
     pub stage_id: String,
@@ -243,6 +239,11 @@ pub struct CompeteTournament {
     pub date_range: Option<DateRange>,
     pub status: String,
     pub stages: Vec<CompeteStage>,
+    /// Every `Stage` object's id and name, in page order, to name a broadcast
+    /// whose stage has no tab (True Damage CN's overview has none). Not part of
+    /// `stages`: a `Stage` object need not be a tab (Regional Finals EMEA has
+    /// six and one tab), and `derive_sessions` counts tabs against the days.
+    pub stage_names: Vec<(String, String)>,
 }
 
 /// The published-sheet key and gid from a `…/d/e/<KEY>/pubhtml#gid=<GID>` URL.
@@ -263,10 +264,26 @@ fn between(blob: &str, start: &str, end: char) -> Option<String> {
     Some(blob[s..e].to_string())
 }
 
+/// Every `Stage` object's id and name, in page order (see
+/// [`CompeteTournament::stage_names`]).
+fn parse_stage_names(blob: &str) -> Vec<(String, String)> {
+    let mut stage_names: Vec<(String, String)> = Vec::new();
+    for chunk in blob.split("\"__typename\":\"Stage\"").skip(1) {
+        // `id` and `name` come before the nested `sections`.
+        let obj = &chunk[..chunk.find(['{', '[']).unwrap_or(chunk.len())];
+        if let (Some(id), Some(name)) = (str_field(obj, "id"), str_field(obj, "name"))
+            && !stage_names.iter().any(|(i, _)| *i == id)
+        {
+            stage_names.push((id, name));
+        }
+    }
+    stage_names
+}
+
 /// Parse a tournament `/overview` page into its name, Set label, and stage tabs.
 /// The name comes from the page title (`Compete TFT | <name>`); the Set from the
-/// `Set N Champion` heading; each stage is a `{id,title,url}` object whose URL is
-/// a published Google Sheet.
+/// `Set N Champion` heading; each stage is a `{id,title,url}` tab object, whose
+/// URL gives the stage's sheet when it is a published Google Sheet.
 #[must_use]
 pub fn parse_tournament(id: &str, html: &str) -> CompeteTournament {
     let blob = rsc_blob(html);
@@ -291,7 +308,58 @@ pub fn parse_tournament(id: &str, html: &str) -> CompeteTournament {
         .map(|p| strip_tags(&html[p..].chars().take(2000).collect::<String>()))
         .and_then(|region| parse_date_range(&region));
 
-    let mut stages = Vec::new();
+    let stage_names = parse_stage_names(&blob);
+    // Stage tabs are the flat `{"id":"<digits>","title":…,"url":…}` objects of
+    // the navigation's `items` arrays, in tab order; its other links have
+    // non-numeric ids ("participants"). A tab that links no sheet must also be
+    // one of the page's `Stage` objects, which keeps out other `items` lists
+    // (another tournament's id in a carousel). A tab's URL names the stage's sheet when
+    // it is a published Google Sheet. A tab that links elsewhere (APAC's cups
+    // link apactft.com) still names its stage, or the broadcast feed's stage ids
+    // would join nothing and every day would share one fallback label.
+    let mut stages: Vec<CompeteStage> = Vec::new();
+    for items in blob.split("\"items\":[").skip(1) {
+        let items = &items[..items.find(']').unwrap_or(items.len())];
+        for chunk in items.split("{\"id\":\"").skip(1) {
+            let obj = &chunk[..chunk.find('}').unwrap_or(chunk.len())];
+            let Some((stage_id, rest)) = obj.split_once('"') else {
+                continue;
+            };
+            if stage_id.is_empty()
+                || !stage_id.bytes().all(|b| b.is_ascii_digit())
+                || !rest.starts_with(",\"title\":\"")
+            {
+                continue;
+            }
+            let Some(title) = str_field(rest, "title") else {
+                continue;
+            };
+            let (sheet_key, gid) = str_field(rest, "url")
+                .and_then(|url| sheet_key_gid(&url))
+                .unwrap_or_default();
+            if sheet_key.is_empty() && !stage_names.iter().any(|(id, _)| id == stage_id) {
+                continue;
+            }
+            // The page can carry the navigation twice; a copy that links the
+            // sheet fills in one that doesn't.
+            match stages.iter_mut().find(|s| s.stage_id == stage_id) {
+                Some(s) => {
+                    if s.sheet_key.is_empty() && !sheet_key.is_empty() {
+                        s.sheet_key = sheet_key;
+                        s.gid = gid;
+                    }
+                }
+                None => stages.push(CompeteStage {
+                    stage_id: stage_id.to_string(),
+                    title,
+                    sheet_key,
+                    gid,
+                }),
+            }
+        }
+    }
+    // A sheet link the navigation scan missed (another array, another key
+    // order) still names its stage, as every sheet link always has.
     let anchor = "\"url\":\"https://docs.google.com/spreadsheets";
     let mut from = 0;
     while let Some(rel) = blob[from..].find(anchor) {
@@ -299,7 +367,6 @@ pub fn parse_tournament(id: &str, html: &str) -> CompeteTournament {
         let url_end = blob[url_start..]
             .find('"')
             .map_or(blob.len(), |e| url_start + e);
-        let url = &blob[url_start..url_end];
         // The object's id + title precede its url; take the closest of each.
         let window = &blob[from..url_start];
         let back = |k: &str| -> Option<String> {
@@ -308,16 +375,25 @@ pub fn parse_tournament(id: &str, html: &str) -> CompeteTournament {
             let e = window[s..].find('"')? + s;
             Some(window[s..e].to_string())
         };
-        if let (Some(stage_id), Some(title), Some((sheet_key, gid))) =
-            (back("id"), back("title"), sheet_key_gid(url))
-            && !stages.iter().any(|s: &CompeteStage| s.stage_id == stage_id)
-        {
-            stages.push(CompeteStage {
-                stage_id,
-                title,
-                sheet_key,
-                gid,
-            });
+        if let (Some(stage_id), Some(title), Some((sheet_key, gid))) = (
+            back("id"),
+            back("title"),
+            sheet_key_gid(&blob[url_start..url_end]),
+        ) {
+            match stages.iter_mut().find(|s| s.stage_id == stage_id) {
+                Some(s) => {
+                    if s.sheet_key.is_empty() {
+                        s.sheet_key = sheet_key;
+                        s.gid = gid;
+                    }
+                }
+                None => stages.push(CompeteStage {
+                    stage_id,
+                    title,
+                    sheet_key,
+                    gid,
+                }),
+            }
         }
         from = url_end;
     }
@@ -328,6 +404,7 @@ pub fn parse_tournament(id: &str, html: &str) -> CompeteTournament {
         date_range,
         status,
         stages,
+        stage_names,
     }
 }
 
@@ -353,6 +430,66 @@ mod tests {
     }
 
     #[test]
+    fn parse_tournament_keeps_stage_tabs_without_a_sheet() {
+        // Shaped like the K/DA Cup APAC overview, whose tabs link apactft.com
+        // instead of a sheet; Day 1 links one here. Stages come from the tabs, not
+        // the `Stage` objects (Regional Finals EMEA has six of those and one tab),
+        // so "14", with no tab, is left out, and Day 1, with no Stage object,
+        // stays first.
+        let html = r#"<script>self.__next_f.push([1,"{\"__typename\":\"Stage\",\"id\":\"14\",\"name\":\"Day 3\",\"slug\":\"day_3\",\"sections\":[{\"__typename\":\"Section\",\"name\":\"Regional Championship\"}]},{\"__typename\":\"Stage\",\"id\":\"12\",\"name\":\"Day 2\",\"slug\":\"day_2\",\"sections\":[]},{\"__typename\":\"Stage\",\"id\":\"13\",\"name\":\"Finals\",\"slug\":\"finals\",\"sections\":[]}\n{\"items\":[{\"id\":\"11\",\"title\":\"Day 1\",\"badgeLabel\":\"$undefined\",\"url\":\"https://docs.google.com/spreadsheets/d/e/2PACX-KEY/pubhtml#gid=5\"},{\"id\":\"12\",\"title\":\"Day 2\",\"badgeLabel\":\"$undefined\",\"url\":\"https://set19.apactft.com/tpc1\"},{\"id\":\"13\",\"title\":\"Finals\",\"badgeLabel\":\"$undefined\",\"url\":\"https://set19.apactft.com/tpc1\"}]}"])</script>"#;
+        let t = parse_tournament("10", html);
+        let stages: Vec<(&str, &str, &str)> = t
+            .stages
+            .iter()
+            .map(|s| (s.stage_id.as_str(), s.title.as_str(), s.sheet_key.as_str()))
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                ("11", "Day 1", "2PACX-KEY"),
+                ("12", "Day 2", ""),
+                ("13", "Finals", ""),
+            ]
+        );
+        assert_eq!(t.stages[0].gid.as_deref(), Some("5"));
+        let names: Vec<(&str, &str)> = t
+            .stage_names
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
+        assert_eq!(names, [("14", "Day 3"), ("12", "Day 2"), ("13", "Finals")]);
+    }
+
+    #[test]
+    fn parse_tournament_reads_stage_tabs_from_the_navigation_only() {
+        // A numeric-id object outside the navigation's `items`, or in another
+        // `items` list but not one of the page's stages, is not a tab, and a copy
+        // of a tab that links the sheet fills in one that doesn't.
+        let html = r#"<script>self.__next_f.push([1,"{\"__typename\":\"Stage\",\"id\":\"21\",\"name\":\"Day 1\",\"sections\":[]}\n{\"related\":[{\"id\":\"98\",\"title\":\"Other Cup\",\"url\":\"/en-US/tournament/98\"}]}\n{\"items\":[{\"id\":\"99\",\"title\":\"Other Cup\",\"url\":\"/en-US/tournament/99\"}]}\n{\"items\":[{\"id\":\"participants\",\"title\":\"Participating Players\",\"url\":\"/p\"},{\"id\":\"21\",\"title\":\"Day 1\"}]}\n{\"items\":[{\"id\":\"21\",\"title\":\"Day 1\",\"url\":\"https://docs.google.com/spreadsheets/d/e/2PACX-K2/pubhtml\"}]}"])</script>"#;
+        let t = parse_tournament("20", html);
+        let stages: Vec<(&str, &str)> = t
+            .stages
+            .iter()
+            .map(|s| (s.stage_id.as_str(), s.sheet_key.as_str()))
+            .collect();
+        assert_eq!(stages, [("21", "2PACX-K2")]);
+    }
+
+    #[test]
+    fn parse_tournament_takes_sheet_links_outside_the_navigation() {
+        // A sheet link in another shape still names its stage; with no `Stage`
+        // objects, an `items` entry that links no sheet is not a tab.
+        let html = r#"<script>self.__next_f.push([1,"{\"items\":[{\"id\":\"41\",\"title\":\"Other Cup\",\"url\":\"/en-US/tournament/41\"}]}\n{\"title\":\"Day 1\",\"id\":\"31\",\"url\":\"https://docs.google.com/spreadsheets/d/e/2PACX-K3/pubhtml\"}"])</script>"#;
+        let t = parse_tournament("30", html);
+        let stages: Vec<(&str, &str, &str)> = t
+            .stages
+            .iter()
+            .map(|s| (s.stage_id.as_str(), s.title.as_str(), s.sheet_key.as_str()))
+            .collect();
+        assert_eq!(stages, [("31", "Day 1", "2PACX-K3")]);
+    }
+
+    #[test]
     fn parses_schedule_feed() {
         let html = include_str!("../fixtures/competetft_schedule.html");
         let evs = parse_schedule(html);
@@ -364,12 +501,18 @@ mod tests {
         assert_eq!(tc.len(), 3);
         assert!(tc.iter().all(|e| e.event_type == "TACTICIANS_CROWN"));
         assert!(tc.iter().any(|e| e.stage_id == "116323184505454613"));
-        // only broadcast event types leak through (no REGISTRATION/SNAPSHOT)
-        assert!(
-            evs.iter()
-                .all(|e| e.event_type == "TACTICIANS_CROWN" || e.event_type == "REGIONAL_FINALS")
-        );
-        assert!(!evs.is_empty(), "{evs:?}");
+        // Every broadcast comes through whatever its eventType, Trials and Pro
+        // Circuit cups included: the fixture's 81 CompeteEventScheduleItems. Its
+        // registration and snapshot items are other typenames and stay out.
+        assert_eq!(evs.len(), 81);
+        for ty in [
+            "TACTICIANS_CROWN",
+            "REGIONAL_FINALS",
+            "PRO_CIRCUIT",
+            "TACTICIANS_TRIALS",
+        ] {
+            assert!(evs.iter().any(|e| e.event_type == ty), "{ty}");
+        }
     }
 
     #[test]

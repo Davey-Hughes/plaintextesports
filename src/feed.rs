@@ -98,6 +98,10 @@ pub struct NormalizedMatch {
     /// set by the live fast lane. In-memory only, like `streams` — empty after a
     /// reload until the next live poll re-applies it. Empty unless live.
     pub live_detail: String,
+    /// True when `begin_at` is only a date's nominal 12:00 UTC, not a broadcast
+    /// time. A reminder on a row with a real time must not be moved onto a row
+    /// whose start is a guess, so the two have to be told apart once stored.
+    pub date_only: bool,
 }
 
 /// One game's in-progress state from a live scoreboard poll — what the live
@@ -172,6 +176,7 @@ impl NormalizedMatch {
             mlb_series: None,
             motor_result_ref: None,
             live_detail: String::new(),
+            date_only: false,
         }
     }
 }

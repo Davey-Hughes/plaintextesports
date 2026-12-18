@@ -40,6 +40,9 @@ container `-e` flags.
 
 Star (★) any upcoming match to get a browser notification ~10 minutes before it
 starts — delivered even if the site is closed, via a service worker + Web Push.
+When CompeteTFT replaces a TFT row (say, a date-only entry that gains its real
+time), the star, its opt-out and its custom timers move to the new row the next
+time this browser loads the site.
 
 Enable it by generating a VAPID keypair once and putting it in the `[vapid]`
 table of `config.toml`. Use the built-in generator (no extra tooling), or `npx`:
