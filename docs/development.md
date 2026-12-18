@@ -11,7 +11,7 @@ LEPTOS_HASH_FILES=false cargo leptos watch # http://127.0.0.1:4000
 DEMO=1 cargo leptos watch --release        # force fixture data (ignores token + cache db)
 cargo test --lib --features ssr            # tiering + deserialization tests (fast loop)
 cargo test --features ssr                  # + bin-target and doc tests, as CI runs it
-cargo leptos test                           # both feature sets: ssr and hydrate
+cargo test --lib --no-default-features --features hydrate # the same tests, built for the browser
 scripts/check-all.sh                        # everything CI gates on, in one command
 scripts/check-all.sh --no-release           # ...minus the release wasm build
 ```
@@ -24,14 +24,16 @@ the `[profile.test]` debuginfo setting in `Cargo.toml`, that is the difference
 between ~8s and ~3.3s per edit. Run the plain form before pushing, since it is
 what CI gates on and it is the one that would catch a doc test.
 
-Run `cargo leptos test` when touching anything `#[cfg]`-gated. It is exactly two
-`cargo test` invocations — ssr, then `--lib --no-default-features --features
-hydrate` — and CI runs them as two parallel jobs. The hydrate side adds no new
-test functions (all 82 are already among the 404), but it is the only thing that
-compiles the `#[cfg(test)]` modules against the client feature set. Prefer it
-over running the hydrate command by hand: cargo-leptos gives that build its own
-`target/front` dir, whereas running it directly reuses `target/` and forces a
-full rebuild every time you switch feature sets.
+Run the hydrate command as well when touching anything `#[cfg]`-gated; CI runs
+it as its own job. It adds no test functions (every test it runs is also in the
+ssr run), but it is the only thing that compiles the `#[cfg(test)]` modules
+against the client feature set.
+
+Use these commands, not `cargo leptos test`. That runs the same two feature sets,
+but as debug builds, and cargo-leptos erases components in debug builds (not in
+release; `disable-erase-components` in `[package.metadata.leptos]` turns it
+off). The player page and box score tests check snippets of the rendered HTML,
+which comes out differently under erasure, so they fail there and pass in CI.
 
 Twelve `#[ignore]`d live smoke tests hit the real upstreams. They stay out of CI
 so network flakiness can never block a merge — run them by hand when touching a

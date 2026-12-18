@@ -94,13 +94,13 @@ jobs:
       - name: Benches (smoke)
         run: cargo bench --features ssr -- --test
 
-  # The other half of `cargo leptos test`. That command is exactly two cargo
-  # invocations — the `rust` job above is the server one, this is the client one:
+  # The client half of the tests: the `rust` job above runs them built with
+  # `ssr`, this job runs them built with `hydrate`:
   #
   #   cargo test --lib --no-default-features --features hydrate
   #
-  # It adds no new test *functions* — all 82 tests it runs are already among the
-  # 404 the server job runs. What it adds is running them compiled under `hydrate`
+  # It adds no new test *functions*: every test it runs is also in the server
+  # job's run. What it adds is running them compiled under `hydrate`
   # instead of `ssr`, which is the only thing in CI that compiles the #[cfg(test)]
   # modules against the client feature set. A test module behind a broken #[cfg]
   # would otherwise never surface: `cargo leptos build` compiles the hydrate lib,

@@ -19,7 +19,10 @@ docs/development.md and docs/conventions.md before a first change.
   docs/conventions.md lists the required checks; the workflows' comments say
   what each job does.
 - `ssr` (server) and `hydrate` (browser) compile different code; on
-  `#[cfg]`-gated code, iterate with `cargo leptos test`, which runs both.
+  `#[cfg]`-gated code, also run the hydrate tests as CI does
+  (`cargo test --lib --no-default-features --features hydrate`). Not
+  `cargo leptos test`: its debug builds erase components, and the player page
+  and box score tests fail under that (docs/development.md).
 - The `#[ignore]`d live tests call the real upstreams and stay out of the
   gating jobs. Run them by hand when you touch a fetcher (docs/development.md).
 
