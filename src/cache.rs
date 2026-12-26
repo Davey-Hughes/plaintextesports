@@ -4493,15 +4493,12 @@ fn homepage_rows(
     );
     // Motorsport is episodic — events are days/weeks apart and span several days,
     // so the short daily window misses them. Always surface each series' (F1/WRC/
-    // WEC) current-or-next event in full (MLB etc. stay compact). The client
-    // sport-tabs/chips still filter it down if that series isn't selected.
-    if traditional {
-        let start_ms = start.as_millisecond();
-        let have: std::collections::HashSet<i64> = all.iter().map(|m| m.id).collect();
-        for m in next_motorsport_events(snap) {
-            // Surface the event's today-or-later rows only. Filter/dedup before
-            // to_view so the dropped past rows never pay for the conversion.
-            if m.begin_at.as_millisecond() >= start_ms && !have.contains(&m.id) {
+    // WEC/MotoGP) current-or-next event in full (MLB etc. stay compact).
+    if traditional && sport.is_none_or(|s| s == Sport::Motorsport) {
+        for m in next_motorsport_events(snap, now) {
+            // The window above already holds the event's rows up to `end`, so only
+            // the ones past it are missing.
+            if m.begin_at >= end {
                 all.push(to_view(m, tz, now, hour24));
             }
         }
@@ -4570,41 +4567,54 @@ pub fn homepage_render(
     )
 }
 
-/// Every row of each motorsport series' soonest not-yet-finished event (an F1
-/// weekend, a rally, an endurance round), borrowed from the snapshot.
+/// Every row, canceled ones aside, of each motorsport series' soonest
+/// not-yet-finished event (an F1 weekend, a rally, an endurance round), borrowed
+/// from the snapshot.
 ///
 /// Motorsport series are episodic — often more than a week between events, and a
 /// single event spans several days — so the short traditional forward window
 /// misses them; this surfaces, per series (by league), the whole of its current
 /// or next event. Returns borrowed `NormalizedMatch` rows so the caller can
-/// window and de-duplicate *before* paying for the per-row `to_view` conversion
-/// (a rally has up to ~16 stages, most of them already-finished past days the
-/// homepage then drops). Empty off-season.
+/// window them *before* paying for the per-row `to_view` conversion (a rally has
+/// up to ~16 stages, most of them already-finished past days the homepage then
+/// drops). Empty off-season.
 #[doc(hidden)]
 #[must_use]
-pub fn next_motorsport_events(snap: &Snapshot) -> Vec<&NormalizedMatch> {
-    use std::collections::{HashMap, HashSet};
-    // One pass: per league, the series_name of its soonest live/upcoming row.
-    let mut soonest: HashMap<&str, (Timestamp, &str)> = HashMap::new();
+pub fn next_motorsport_events(snap: &Snapshot, now: Timestamp) -> Vec<&NormalizedMatch> {
+    use std::collections::HashMap;
+    // One pass: per league, its soonest live/upcoming row. The effective status,
+    // because a row whose refresh failed can stay `Upcoming` long after it ran and
+    // would hide the event that really is next.
+    let mut soonest: HashMap<&str, &NormalizedMatch> = HashMap::new();
     for m in &snap.matches {
         if m.sport != Sport::Motorsport
-            || !matches!(m.status, MatchStatus::Live | MatchStatus::Upcoming)
+            || !matches!(
+                effective_status(m, now),
+                MatchStatus::Live | MatchStatus::Upcoming
+            )
         {
             continue;
         }
         soonest
             .entry(m.league.as_str())
             .and_modify(|cur| {
-                if m.begin_at < cur.0 {
-                    *cur = (m.begin_at, m.series_name.as_str());
+                if by_schedule_order(m, *cur).is_lt() {
+                    *cur = m;
                 }
             })
-            .or_insert((m.begin_at, m.series_name.as_str()));
+            .or_insert(m);
     }
-    let series: HashSet<&str> = soonest.values().map(|(_, s)| *s).collect();
+    // Matched on league as well as event name: two series can run a "British
+    // Grand Prix" in the same year, weeks apart.
     snap.matches
         .iter()
-        .filter(|m| m.sport == Sport::Motorsport && series.contains(m.series_name.as_str()))
+        .filter(|m| {
+            m.sport == Sport::Motorsport
+                && m.status != MatchStatus::Canceled
+                && soonest
+                    .get(m.league.as_str())
+                    .is_some_and(|next| next.series_name == m.series_name)
+        })
         .collect()
 }
 
@@ -10495,6 +10505,131 @@ mod tests {
         assert!(!ids.contains(&2), "match past horizon should be excluded");
         assert!(!ids.contains(&3), "canceled match should be dropped");
         assert!(!meta.stale);
+    }
+
+    /// A motorsport row starting `hours` after `now`.
+    fn motor(
+        id: i64,
+        league: &str,
+        event: &str,
+        now: Timestamp,
+        hours: i64,
+        status: MatchStatus,
+    ) -> NormalizedMatch {
+        let mut m = at(now + SignedDuration::from_hours(hours), status);
+        m.id = id;
+        m.sport = Sport::Motorsport;
+        m.league = league.into();
+        m.series_name = event.into();
+        m
+    }
+
+    /// The homepage's rows for `filter`, as `(sport, id)` in schedule order.
+    fn homepage_ids(
+        matches: Vec<NormalizedMatch>,
+        now: Timestamp,
+        filter: &str,
+    ) -> Vec<(Sport, i64)> {
+        let snap = snapshot_from(matches, now);
+        homepage_rows(&snap, config(), now, filter, &TimeZone::UTC, true)
+            .0
+            .into_iter()
+            .map(|m| (m.sport, m.id))
+            .collect()
+    }
+
+    #[test]
+    fn homepage_look_ahead_follows_the_sport_filter() {
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let mut mlb = at(now, MatchStatus::Live);
+        mlb.sport = Sport::Mlb;
+        let rows = vec![
+            mlb,
+            motor(2, "F1", "British GP", now, 1000, MatchStatus::Upcoming),
+        ];
+        let mlb = (Sport::Mlb, 1);
+        let f1 = (Sport::Motorsport, 2);
+        assert_eq!(homepage_ids(rows.clone(), now, "mlb"), [mlb]);
+        assert_eq!(homepage_ids(rows.clone(), now, "motorsport"), [f1]);
+        assert_eq!(homepage_ids(rows.clone(), now, "trad"), [mlb, f1]);
+        // The esports page takes no motorsport, however far out.
+        assert_eq!(homepage_ids(rows, now, "all"), []);
+    }
+
+    #[test]
+    fn homepage_look_ahead_ignores_another_sports_id() {
+        // An id is only unique within its sport.
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let mut mlb = at(now, MatchStatus::Live);
+        mlb.sport = Sport::Mlb;
+        let f1 = motor(mlb.id, "F1", "British GP", now, 240, MatchStatus::Upcoming);
+        assert_eq!(
+            homepage_ids(vec![mlb, f1], now, "trad"),
+            [(Sport::Mlb, 1), (Sport::Motorsport, 1)]
+        );
+    }
+
+    #[test]
+    fn homepage_hides_canceled_motorsport_sessions() {
+        // One canceled session inside the regular window and one past its end.
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let rows = vec![
+            motor(1, "WEC", "Fuji", now, 1, MatchStatus::Canceled),
+            motor(2, "WEC", "Fuji", now, 2, MatchStatus::Upcoming),
+            motor(3, "WEC", "Fuji", now, 96, MatchStatus::Canceled),
+            motor(4, "WEC", "Fuji", now, 97, MatchStatus::Upcoming),
+        ];
+        assert_eq!(
+            homepage_ids(rows, now, "trad"),
+            [(Sport::Motorsport, 2), (Sport::Motorsport, 4)]
+        );
+    }
+
+    #[test]
+    fn homepage_look_ahead_picks_the_next_event_per_series() {
+        // F1's next event shares its name with a later MotoGP one, which must
+        // not come along.
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let rows = vec![
+            motor(1, "F1", "British GP", now, 240, MatchStatus::Upcoming),
+            motor(2, "MotoGP", "Italian GP", now, 120, MatchStatus::Upcoming),
+            motor(3, "MotoGP", "British GP", now, 720, MatchStatus::Upcoming),
+        ];
+        assert_eq!(
+            homepage_ids(rows, now, "trad"),
+            [(Sport::Motorsport, 2), (Sport::Motorsport, 1)]
+        );
+    }
+
+    #[test]
+    fn homepage_look_ahead_passes_an_event_a_missed_refresh_left_upcoming() {
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let rows = vec![
+            motor(1, "F1", "Austrian GP", now, -168, MatchStatus::Upcoming),
+            motor(2, "F1", "British GP", now, 240, MatchStatus::Upcoming),
+        ];
+        assert_eq!(homepage_ids(rows, now, "trad"), [(Sport::Motorsport, 2)]);
+    }
+
+    #[test]
+    fn homepage_keeps_the_whole_of_an_event_under_way() {
+        // From today's start on: finished earlier today, live, and on or past
+        // the window's end. Yesterday's session belongs to the earlier days.
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let rows = vec![
+            motor(1, "WEC", "Fuji", now, -24, MatchStatus::Finished),
+            motor(2, "WEC", "Fuji", now, -6, MatchStatus::Finished),
+            motor(3, "WEC", "Fuji", now, -1, MatchStatus::Live),
+            motor(4, "WEC", "Fuji", now, 48, MatchStatus::Upcoming),
+            motor(5, "WEC", "Fuji", now, 96, MatchStatus::Upcoming),
+            // Exactly the window's end.
+            motor(7, "WEC", "Fuji", now, 54, MatchStatus::Upcoming),
+            motor(6, "WEC", "Bahrain", now, 480, MatchStatus::Upcoming),
+        ];
+        assert_eq!(
+            homepage_ids(rows, now, "trad"),
+            [2, 3, 4, 7, 5].map(|id| (Sport::Motorsport, id))
+        );
     }
 
     #[test]

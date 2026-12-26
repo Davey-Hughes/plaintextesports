@@ -102,7 +102,7 @@ fn bench_building_blocks(c: &mut Criterion) {
     });
 
     g.bench_function("next_motorsport_events", |b| {
-        b.iter(|| cache::next_motorsport_events(black_box(&snap)));
+        b.iter(|| cache::next_motorsport_events(black_box(&snap), now));
     });
 
     g.finish();
