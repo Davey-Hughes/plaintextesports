@@ -147,6 +147,7 @@ similar_names = "allow"
 
 
 [dev-dependencies]
+any_spawner = { version = "0.3.0", features = ["tokio"] }
 getrandom = "0.4"
 criterion = "0.8"
 dhat = "0.3"

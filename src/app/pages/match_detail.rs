@@ -1168,7 +1168,7 @@ pub(crate) fn SeriesRow(game: SeriesGame) -> impl IntoView {
         status_class,
         badge,
         None,
-        String::new(),
+        None,
         played,
     );
 

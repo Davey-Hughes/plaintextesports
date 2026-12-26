@@ -365,12 +365,12 @@ pub(crate) fn LeagueChips(
 }
 
 /// One day ready for the homepage's keyed `<For>`: the `DayGroup` plus a
-/// content-sensitive `key`. The key changes whenever anything that affects the
-/// day's render does — its own match set/scores/statuses, its position (first day
-/// hosts the "earlier" control), or the cross-day "editions with an upcoming
-/// session" set (a head ★ on a finished day depends on a later day) — so `<For>`
-/// re-renders exactly the days that changed on a filter toggle or 60s refresh and
-/// reuses the rest, instead of rebuilding the whole list.
+/// content-sensitive `key`. The key covers what the day draws ([`day_content_hash`],
+/// which says why a live game's clock is not in it), its position (first day hosts
+/// the "earlier" control), and the cross-day "editions with an upcoming session"
+/// set (a head ★ on a finished day depends on a later day) — so `<For>` re-renders
+/// exactly the days that changed on a filter toggle or refresh and reuses the rest,
+/// instead of rebuilding the whole list.
 struct PreparedDay {
     key: String,
     is_first: bool,
@@ -453,23 +453,61 @@ fn editions_signature(e: &HashSet<(Sport, String, String)>) -> u64 {
         .fold(0u64, |a, b| a ^ b)
 }
 
-/// Fingerprint of a day's render-affecting content: its leagues and, per match,
-/// the id + the mutable status/scores the 60s refresh changes, plus the formatted
-/// time labels. The labels are re-formatted when the viewer flips the 12h/24h
-/// clock (or changes timezone) — both re-key the schedule resource — so they must
-/// be in the key, else the keyed `<For>` reuses the row and the on-screen times
-/// go stale.
-fn day_content_hash(d: &DayGroup) -> u64 {
+/// The schedule the home and day pages draw. A live row whose score is showing
+/// reads its place in the game ("Q2 4:08") from here, so a clock tick changes that
+/// one text and nothing else on the page.
+#[derive(Clone, Copy)]
+struct PageSchedule(Resource<Result<ScheduleView, ServerFnError>>);
+
+impl PageSchedule {
+    /// The `live_detail` of one match, `None` when the schedule doesn't have it.
+    /// Ids are only unique within a sport.
+    fn live_detail(self, sport: Sport, id: i64) -> Option<String> {
+        // Borrowed: every showing live row asks on every refresh, and `.get()`
+        // would clone the whole schedule for each.
+        self.0.with(|r| {
+            let s = r.as_ref()?.as_ref().ok()?;
+            s.days
+                .iter()
+                .flat_map(|d| &d.leagues)
+                .flat_map(|lg| &lg.matches)
+                .find(|m| m.id == id && m.sport == sport)
+                .map(|m| m.live_detail.clone())
+        })
+    }
+}
+
+/// Fingerprint of what a day draws: the keyed `<For>` keeps a day whose key is
+/// unchanged, along with every value its heading and rows captured, so anything
+/// left out here goes stale on screen. The time labels are in it because the
+/// viewer's 12h/24h clock and timezone re-format them.
+///
+/// `live_detail` is left out on purpose. It changes on almost every refresh of a
+/// live game, and a new key replaces the whole day, taking keyboard focus and
+/// selected text with it. The rows read it from [`PageSchedule`] instead.
+fn day_content_hash(d: &DayGroup, today: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    d.day_label.hash(&mut h);
+    // Past, today or later is all the heading shows of `today`; hashing the date
+    // itself would replace every day at midnight.
+    d.day_key.as_str().cmp(today).hash(&mut h);
     for lg in &d.leagues {
         lg.league.hash(&mut h);
         lg.series_name.hash(&mut h);
         for m in &lg.matches {
+            m.sport.hash(&mut h);
             m.id.hash(&mut h);
+            m.row_href.hash(&mut h);
+            m.best_of.hash(&mut h);
             std::mem::discriminant(&m.status).hash(&mut h);
-            m.team_a.score.hash(&mut h);
-            m.team_b.score.hash(&mut h);
+            for team in [&m.team_a, &m.team_b] {
+                team.label.hash(&mut h);
+                team.abbrev.hash(&mut h);
+                team.name.hash(&mut h);
+                team.score.hash(&mut h);
+                team.winner.hash(&mut h);
+            }
             // Time-format/timezone-dependent display strings (the reveal-on-click
             // venue time included, so it too refreshes after a toggle).
             m.clock_label.hash(&mut h);
@@ -705,7 +743,7 @@ fn prepare_days(
                 "{}|{}|{:x}|{:x}",
                 day.day_key,
                 i == 0,
-                day_content_hash(&day),
+                day_content_hash(&day, &today_key),
                 ed_sig
             ),
             is_first: i == 0,
@@ -847,6 +885,7 @@ pub(crate) fn ScheduleSection(
             single_tft_event.set(ev);
         }
     });
+    provide_context(PageSchedule(resource));
     // The team sports show their division/group tables; the motorsport series
     // (F1/WRC/WEC/MotoGP) have no such tables — they get championship standings
     // instead (handled below), so they're excluded here.
@@ -1230,8 +1269,8 @@ pub(crate) fn UpNextBar(
         foot: RwSignal::new(false),
     });
     let all: Vec<MatchView> = day.leagues.into_iter().flat_map(|lg| lg.matches).collect();
-    // "Up next" while the day still has unplayed matches; "Latest" once it's a
-    // finished event and we're pointing at its most recent day instead.
+    // "Up next" while the day has a match on now or still to come; "Latest" when no
+    // day does and the bar points at the most recent one instead.
     let label = format!(
         "{} · {}",
         if upcoming {
@@ -1923,7 +1962,7 @@ pub(crate) fn reveal_meta(
     status_class: &str,
     badge: &'static str,
     bo: Option<String>,
-    detail: String,
+    detail: Option<Signal<String>>,
     revealable: bool,
 ) -> AnyView {
     let noun = if matches!(status, MatchStatus::Live) {
@@ -1937,10 +1976,14 @@ pub(crate) fn reveal_meta(
     let bo_span = bo
         .filter(|s| !s.is_empty())
         .map(|b| view! { <span class="row-bo">{b}</span> });
-    let detail_span = (!detail.is_empty()).then_some(move || {
-        reveal
-            .get()
-            .then(|| view! { <span class="row-detail">{detail.clone()}</span> })
+    let detail_span = detail.map(|detail| {
+        move || {
+            reveal
+                .get()
+                .then(|| detail.get())
+                .filter(|d| !d.is_empty())
+                .map(|d| view! { <span class="row-detail">{d}</span> })
+        }
     });
     if revealable {
         view! {
@@ -2050,6 +2093,16 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
     // The match's own start time is its reveal "end" (matches are short; a week's
     // grace absorbs the duration).
     let (reveal, toggle_reveal) = row_reveal(&muid, m.begin_at_ms);
+    // The row's own copy is for the event and team pages, which have no
+    // `PageSchedule` and rebuild their rows on every refresh.
+    let detail = matches!(m.status, MatchStatus::Live).then(|| {
+        let page = use_context::<PageSchedule>();
+        let (sport, id, own) = (m.sport, m.id, m.live_detail.clone());
+        Signal::derive(move || {
+            page.and_then(|p| p.live_detail(sport, id))
+                .unwrap_or_else(|| own.clone())
+        })
+    });
     // The bo rides beside the badge (only when present, so the reveal underline
     // doesn't extend into an empty cell on uniform events). Score-less rows
     // (upcoming, or a live match still at the 0-0 placeholder) get a static meta.
@@ -2060,7 +2113,7 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
         status_class,
         badge,
         Some(bo),
-        m.live_detail.clone(),
+        detail,
         has,
     );
 
@@ -2564,13 +2617,116 @@ mod tests {
     }
 
     #[test]
+    fn day_key_follows_what_a_row_shows_except_the_live_detail() {
+        type Change<'a> = &'a dyn Fn(&mut MatchView);
+        let base = day_with_time("18:00", "");
+        let key = |change: Change| {
+            let mut d = base.clone();
+            change(&mut d.leagues[0].matches[0]);
+            day_content_hash(&d, "")
+        };
+        let same = key(&|_| ());
+        let changes: [(&str, Change); 8] = [
+            ("sport", &|m| m.sport = Sport::Cs2),
+            ("opponent", &|m| m.team_b.label = "C".into()),
+            ("opponent's short name", &|m| m.team_b.abbrev = "C".into()),
+            ("opponent's full name", &|m| m.team_b.name = "C".into()),
+            ("winner", &|m| m.team_a.winner = true),
+            ("best-of", &|m| m.best_of = "Bo5".into()),
+            ("link", &|m| m.row_href = Some("/event/wrc/x".into())),
+            ("score", &|m| m.team_a.score = Some(1)),
+        ];
+        for (what, change) in changes {
+            assert_ne!(key(change), same, "a new {what} must redraw the day");
+        }
+        // A clock tick must not replace the day under the reader.
+        assert_eq!(key(&|m| m.live_detail = "Q2 4:08".into()), same);
+    }
+
+    #[test]
+    fn day_key_follows_the_heading() {
+        let mut d = day_with_time("18:00", "");
+        let key = |today| day_content_hash(&d, today);
+        assert_ne!(key("2026-06-20"), key("2026-06-21"));
+        assert_ne!(key("2026-06-21"), key("2026-06-22"));
+        assert_eq!(key("2026-06-22"), key("2026-06-23"));
+        let before = key("2026-06-21");
+        d.day_label = "Sunday–Monday, June 21–22".into();
+        assert_ne!(day_content_hash(&d, "2026-06-21"), before);
+    }
+
+    /// One live row, its own detail "Q2 4:08", as the server draws it. `page` is its
+    /// detail in the schedule of the [`ScheduleSection`] around it, if there is one.
+    #[cfg(feature = "ssr")]
+    async fn live_row_html(page: Option<&str>, revealed: bool) -> String {
+        // The resource needs an executor; another test may have set it already.
+        let _ = any_spawner::Executor::init_tokio();
+        let mut day = day_with_time("18:00", "");
+        let row = &mut day.leagues[0].matches[0];
+        row.status = MatchStatus::Live;
+        row.live_detail = "Q2 4:08".into();
+        row.team_a.score = Some(1);
+        row.team_b.score = Some(1);
+        let m = row.clone();
+        let owner = Owner::new();
+        owner.set();
+        provide_context(ShowScores(RwSignal::new(revealed)));
+        if let Some(detail) = page {
+            row.live_detail = detail.into();
+            // Ahead of the row, so matching on the id or the sport alone finds these.
+            let other = |id, sport| MatchView {
+                id,
+                sport,
+                live_detail: "another game's".into(),
+                ..m.clone()
+            };
+            let others = [other(m.id, Sport::Cs2), other(m.id + 1, m.sport)];
+            day.leagues[0].matches.splice(0..0, others);
+            let schedule = ScheduleView {
+                days: vec![day],
+                ..ScheduleView::default()
+            };
+            let resource = Resource::new(|| (), move |()| std::future::ready(Ok(schedule.clone())));
+            resource.await.expect("the schedule loads");
+            provide_context(SportMode(RwSignal::new(false)));
+            let none = RwSignal::new(HashSet::new());
+            let _ = view! {
+                <ScheduleSection resource=resource games=none leagues=none show_nav=false />
+            };
+        }
+        view! { <MatchRow m=m show_bo=true push=false /> }.to_html()
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_live_row_shows_the_pages_detail_and_only_once_revealed() {
+        let own = live_row_html(None, true).await;
+        assert!(own.contains("Q2 4:08"), "no page schedule:\n{own}");
+        let ticked = live_row_html(Some("OT 1:30"), true).await;
+        assert!(
+            ticked.contains("OT 1:30") && !ticked.contains("Q2 4:08"),
+            "the page's detail replaces the row's own:\n{ticked}"
+        );
+        // The source can blank the detail between periods.
+        let blank = live_row_html(Some(""), true).await;
+        assert!(!blank.contains("row-detail"), "{blank}");
+        for page in [None, Some("OT 1:30")] {
+            let hidden = live_row_html(page, false).await;
+            assert!(
+                !hidden.contains("row-detail"),
+                "a hidden score hides its detail:\n{hidden}"
+            );
+        }
+    }
+
+    #[test]
     fn day_content_hash_reflects_time_format() {
         // Flipping the 12h/24h clock reformats every row's time (e.g. "6:00 PM" →
         // "18:00"). The homepage `<For>` re-renders a day only when its content
         // hash changes, so the hash MUST fold in the formatted time — otherwise
         // toggling the clock leaves the on-screen times stale (the reported bug).
-        let twelve = day_content_hash(&day_with_time("6:00 PM", "6:00 PM EDT"));
-        let twenty_four = day_content_hash(&day_with_time("18:00", "18:00 EDT"));
+        let twelve = day_content_hash(&day_with_time("6:00 PM", "6:00 PM EDT"), "");
+        let twenty_four = day_content_hash(&day_with_time("18:00", "18:00 EDT"), "");
         assert_ne!(
             twelve, twenty_four,
             "the formatted time must affect the day content hash"

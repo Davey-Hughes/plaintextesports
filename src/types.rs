@@ -1419,8 +1419,9 @@ pub struct ScoreEvent {
 pub struct ScheduleView {
     pub days: Vec<DayGroup>,
     /// Today's date key (`%Y-%m-%d`) in the display tz, computed server-side so a
-    /// day heading can be greyed when past or highlighted when it's today (the
-    /// keys sort chronologically as strings). Empty in tests.
+    /// day heading can be greyed when past or highlighted when it's today, and so
+    /// the event and team pages' "up next" bar can pass over an untimed row on a
+    /// past day (the keys sort chronologically as strings). Empty in tests.
     #[serde(default)]
     pub today_key: String,
     /// When the data was last fetched (unix ms).

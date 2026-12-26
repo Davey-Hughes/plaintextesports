@@ -149,12 +149,18 @@ pub fn prune(live: &mut LiveMap, now: Timestamp) {
 /// start — onto freshly reloaded rows, so the newest data wins either way: a live
 /// score the fast lane saw after the main fetch survives the reload, and a Final
 /// the main fetch saw after the last fast poll isn't overwritten by it.
+///
+/// An older update still gives a live row its detail. No main feed carries one, so
+/// without this the clock would vanish after every main cycle until the next tick.
 pub fn apply_live(matches: &mut [NormalizedMatch], live: &LiveMap, since: Timestamp) {
     for m in matches {
-        if let Some(e) = live.get(&(m.sport, m.id))
-            && e.fetched_at >= since
-        {
+        let Some(e) = live.get(&(m.sport, m.id)) else {
+            continue;
+        };
+        if e.fetched_at >= since {
             patch(m, &e.update);
+        } else if m.status == MatchStatus::Live {
+            m.live_detail.clone_from(&e.update.detail);
         }
     }
 }
@@ -348,29 +354,43 @@ mod tests {
     }
 
     #[test]
-    fn apply_live_applies_only_entries_fetched_since_the_cycle_began() {
+    fn apply_live_takes_only_the_detail_from_entries_older_than_the_cycle() {
         let t0 = Timestamp::now();
         let mut live = LiveMap::new();
         let fresh = up(Sport::Nhl, 1, MatchStatus::Live, 2, 1, "P2 9:14");
-        let stale = up(Sport::Nhl, 2, MatchStatus::Live, 0, 0, "P3 1:00");
+        let stale = |id| up(Sport::Nhl, id, MatchStatus::Live, 0, 0, "P3 1:00");
         record(&mut live, &[fresh], t0 + SignedDuration::from_secs(2));
-        record(&mut live, &[stale], t0 - SignedDuration::from_secs(5));
+        record(
+            &mut live,
+            &[stale(2), stale(3)],
+            t0 - SignedDuration::from_secs(5),
+        );
         let mut rows = [
             row(Sport::Nhl, 1, t0, MatchStatus::Live),
             // The main fetch saw the final after the fast lane's last poll.
             row(Sport::Nhl, 2, t0, MatchStatus::Finished),
             // Same id, different sport: never touched.
             row(Sport::Mlb, 1, t0, MatchStatus::Live),
+            row(Sport::Nhl, 3, t0, MatchStatus::Live),
         ];
+        rows[3].team_a.score = Some(1);
         apply_live(&mut rows, &live, t0);
         assert_eq!(
             (rows[0].team_a.score, rows[0].live_detail.as_str()),
             (Some(2), "P2 9:14")
         );
-        assert_eq!(rows[1].status, MatchStatus::Finished);
+        assert_eq!(
+            (rows[1].status, rows[1].live_detail.as_str()),
+            (MatchStatus::Finished, "")
+        );
         assert_eq!(
             (rows[2].team_a.score, rows[2].live_detail.as_str()),
             (Some(0), "")
+        );
+        // Still live in the main fetch, whose score is the newer one.
+        assert_eq!(
+            (rows[3].team_a.score, rows[3].live_detail.as_str()),
+            (Some(1), "P3 1:00")
         );
     }
 
