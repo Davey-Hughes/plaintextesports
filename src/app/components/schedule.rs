@@ -1211,7 +1211,11 @@ const UPNEXT_CAP: usize = 2;
 // components whose only job is to make this number smaller, which moves the
 // markup somewhere else rather than simplifying it.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn UpNextBar(day: DayGroup) -> impl IntoView {
+pub(crate) fn UpNextBar(
+    day: DayGroup,
+    /// Whether `day` still has a match to play, from [`up_next_day`].
+    upcoming: bool,
+) -> impl IntoView {
     let anchor = format!("day-{}", day.day_key);
     // The bar hides when its target day scrolls into view (you're already there)
     // or when the footer does (so it never covers the footer at the page bottom).
@@ -1228,9 +1232,6 @@ pub(crate) fn UpNextBar(day: DayGroup) -> impl IntoView {
     let all: Vec<MatchView> = day.leagues.into_iter().flat_map(|lg| lg.matches).collect();
     // "Up next" while the day still has unplayed matches; "Latest" once it's a
     // finished event and we're pointing at its most recent day instead.
-    let upcoming = all
-        .iter()
-        .any(|m| matches!(m.status, MatchStatus::Live | MatchStatus::Upcoming));
     let label = format!(
         "{} · {}",
         if upcoming {
@@ -1420,6 +1421,32 @@ impl ScheduleWindow {
     }
 }
 
+/// Whether `m`, in the day group `day_key`, is on now or still to come for the
+/// reader. A row with no time stays upcoming until its date is over in the far
+/// west, so on a day already past for the reader it is not next. A timed row there
+/// still is: a group that runs past midnight keeps its first day's key.
+fn is_up_next(m: &MatchView, day_key: &str, today_key: &str) -> bool {
+    match m.status {
+        MatchStatus::Live => true,
+        MatchStatus::Upcoming => !m.clock_label.is_empty() || day_key >= today_key,
+        _ => false,
+    }
+}
+
+/// The day the "up next" bar points at, and whether it has a match to play: the
+/// earliest day with one that [`is_up_next`], else the most recent day.
+fn up_next_day(days: &[DayGroup], today_key: &str) -> Option<(DayGroup, bool)> {
+    let next = days.iter().find(|d| {
+        d.leagues
+            .iter()
+            .flat_map(|lg| &lg.matches)
+            .any(|m| is_up_next(m, &d.day_key, today_key))
+    });
+    next.map(|d| (d, true))
+        .or_else(|| days.last().map(|d| (d, false)))
+        .map(|(d, upcoming)| (d.clone(), upcoming))
+}
+
 /// This is the event/team pages' renderer specifically: both call sites are
 /// detail pages, which is why there is no `event_mode` switch and no day-nav
 /// here. The homepage and the `/day/{date}` page go through [`ScheduleSection`]
@@ -1447,20 +1474,9 @@ pub(crate) fn render_schedule(
     let show_later = window.show_later();
     let has_days = !days.is_empty();
 
-    // Pick the "current/next" day — the earliest day that still has an
-    // unfinished (live/upcoming) match, else the most recent day — to surface in
-    // a pinned "up next" bar so it's reachable without scrolling past the whole
-    // history.
-    let upnext_day: Option<DayGroup> = days
-        .iter()
-        .position(|d| {
-            d.leagues
-                .iter()
-                .flat_map(|lg| &lg.matches)
-                .any(|m| matches!(m.status, MatchStatus::Live | MatchStatus::Upcoming))
-        })
-        .or_else(|| days.len().checked_sub(1))
-        .and_then(|i| days.get(i).cloned());
+    // Surface the current/next day in a pinned "up next" bar so it's reachable
+    // without scrolling past the whole history.
+    let upnext_day = today_key.with_value(|t| up_next_day(&days, t));
 
     // A league head's ★ tracks the whole EVENT EDITION (an F1 GP weekend, an IEM
     // tournament — keyed by sport + league + series), not a single day of it. So
@@ -1534,7 +1550,7 @@ pub(crate) fn render_schedule(
         // Traditional event pages cap the forward window; let the reader reveal
         // more (LaterControl self-hides in esports mode and at the 1-week cap).
         {show_later.then(|| view! { <LaterControl /> })}
-        {upnext_day.map(|day| view! { <UpNextBar day=day /> })}
+        {upnext_day.map(|(day, upcoming)| view! { <UpNextBar day=day upcoming=upcoming /> })}
     }
 }
 
@@ -2442,6 +2458,42 @@ mod tests {
         assert_eq!(out[0].day_label, "Friday–Saturday, July 3–4");
         assert_eq!(out[1].leagues[0].matches.len(), 1);
         assert_eq!(out[1].day_label, "Saturday, July 4");
+    }
+
+    #[test]
+    fn up_next_skips_an_untimed_row_on_a_past_day() {
+        let days = [
+            day("2026-07-10", "Friday, July 10", &[(1, "Friday, July 10")]),
+            day(
+                "2026-07-11",
+                "Saturday, July 11",
+                &[(2, "Saturday, July 11")],
+            ),
+        ];
+        let pick = |days: &[DayGroup], today: &str| {
+            up_next_day(days, today).map(|(d, upcoming)| (d.day_key, upcoming))
+        };
+        let next = |key: &str| Some((key.to_string(), true));
+        assert_eq!(pick(&days, "2026-07-10"), next("2026-07-10"));
+        assert_eq!(pick(&days, "2026-07-11"), next("2026-07-11"));
+        // Nothing left to play: the most recent day, not called next.
+        assert_eq!(
+            pick(&days, "2026-07-12"),
+            Some(("2026-07-11".to_string(), false))
+        );
+        // A view with no today key skips nothing.
+        assert_eq!(pick(&days, ""), next("2026-07-10"));
+        assert_eq!(pick(&[], "2026-07-11"), None);
+
+        // A live match counts on any day.
+        let mut live = days.clone();
+        live[0].leagues[0].matches[0].status = MatchStatus::Live;
+        assert_eq!(pick(&live, "2026-07-11"), next("2026-07-10"));
+
+        // So does a timed row: Friday's group can run past midnight into today.
+        let mut late = days;
+        late[0].leagues[0].matches[0].clock_label = "01:00".into();
+        assert_eq!(pick(&late, "2026-07-11"), next("2026-07-10"));
     }
 
     #[test]

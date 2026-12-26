@@ -28,7 +28,9 @@ Back to the [README](../README.md).
   that finishes and drops out of the API window is retained until it ages out.
 - Times are shown in the **viewer's own timezone** (auto-detected in the browser
   and sent to the server, which formats + groups by day accordingly). `DISPLAY_TZ`
-  is the fallback used for the first server render / non-JS clients.
+  is the fallback used for the first server render / non-JS clients. A row whose source
+  gives only a date (a TFT day with no broadcast time, or a WRC, WEC or MotoGP event
+  without its session times) shows no clock until a real start time arrives.
 - Time format is toggleable **24h / 12h** (default 24h), remembered in
   `localStorage`. Each league/event gets a stable color, and can be filtered.
 - **Scores are hidden by default** (spoiler guard). A top-right "show scores"
@@ -57,6 +59,11 @@ Edit the allowlist/denylist in [`src/tiering.rs`](../src/tiering.rs):
 The PandaScore free tier has no real-time score feed, so "live" is inferred
 (start time passed, not yet finished) and scores update on the next poll, not
 instantly. Recent results depend on what the free tier returns.
+
+A TFT row with only a date reads as live only if the source says so, since its start hour
+is unknown. Otherwise it is upcoming until 10:00 UTC the next day, when the date has ended
+at UTC−10, and then finished. A WRC, WEC or MotoGP event with only its dates does read as
+live, from 12:00 UTC on its first day to the end of its last.
 
 A match that is still live at local midnight stays on the homepage under the day it
 started: for up to five hours from its start, or eight once it is stored as live

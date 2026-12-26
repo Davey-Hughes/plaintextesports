@@ -715,7 +715,7 @@ const TFT_DATE_FROM_MS: i64 = 25 * 60 * 60 * 1000;
 
 /// How long after a date-only row's noon-UTC anchor its date ends at UTC−10,
 /// the furthest-behind zone [`move_targets`] allows for.
-const TFT_DATE_UNTIL_MS: i64 = 22 * 60 * 60 * 1000;
+const TFT_DATE_UNTIL_MS: i64 = crate::feed::DATE_ONLY_ENDS_AFTER.as_secs() * 1000;
 
 /// The row each dropped TFT row moves to under [`replace_tft_tournament`], as
 /// `(dropped id, target id)`, chosen from `candidates`: the kept rows that are

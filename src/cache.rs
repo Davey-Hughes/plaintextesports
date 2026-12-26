@@ -2883,8 +2883,8 @@ fn poll_interval(d: std::time::Duration) -> SignedDuration {
 /// poller feeds it the persisted snapshot rows for one series, so it reads right
 /// across a restart (the in-memory calendar caches are empty until a refetch).
 /// Takes anything that yields matches, not a slice, so a caller holding the
-/// snapshot can fold over it in place — this reads nothing but `status` and
-/// `begin_at`, and copying every row out just to hand over a slice is waste.
+/// snapshot can fold over it in place — this reads only `status`, `begin_at` and
+/// `date_only`, and copying every row out just to hand over a slice is waste.
 fn series_cadence<'a>(
     matches: impl IntoIterator<Item = &'a NormalizedMatch>,
     now: Timestamp,
@@ -2898,7 +2898,15 @@ fn series_cadence<'a>(
             MatchStatus::Live => return live,
             MatchStatus::Upcoming => {
                 let until = m.begin_at - now;
-                if until >= SignedDuration::ZERO && soonest.is_none_or(|s| until < s) {
+                // A date-only row can be under way without reading as live, so once
+                // its anchor passes it stays on the fast tier as long as a timed TFT
+                // session would.
+                let earliest = if m.date_only {
+                    -crate::tft::LIVE_WINDOW
+                } else {
+                    SignedDuration::ZERO
+                };
+                if until >= earliest && soonest.is_none_or(|s| until < s) {
                     soonest = Some(until);
                 }
             }
@@ -3658,6 +3666,7 @@ fn short_day_label(local: Date) -> String {
 /// finished" live heuristic (the free tier has no real-time feed).
 fn effective_status(m: &NormalizedMatch, now: Timestamp) -> MatchStatus {
     match m.status {
+        MatchStatus::Upcoming if m.date_only => crate::feed::date_only_status(m.begin_at, now),
         // Started but never marked finished. The free tier has no realtime feed,
         // so treat it as live only within the grace window; past that, assume it
         // ended rather than leaving a permanent fake "LIVE" — the real result is
@@ -3678,16 +3687,6 @@ fn effective_status(m: &NormalizedMatch, now: Timestamp) -> MatchStatus {
 pub fn to_view(m: &NormalizedMatch, tz: &TimeZone, now: Timestamp, hour24: bool) -> MatchView {
     let local = tz.to_datetime(m.begin_at);
     let status = effective_status(m, now);
-
-    // Motorsport rows that carry only a calendar date (no session time), anchored
-    // at noon UTC so the viewer's day comes out right: a WRC rally or WEC round
-    // whose timetable isn't published yet — a placeholder with no venue tz (every
-    // real WRC stage / WEC session carries one). There's no real clock to show, so
-    // the time cell stays blank and there's no venue time to toggle to; the day
-    // heading still carries the date.
-    let date_only = m.sport == Sport::Motorsport
-        && (m.league == "WRC" || m.league == "WEC")
-        && m.venue_tz.is_none();
 
     // PandaScore returns placeholder 0-0 results on unplayed matches, and a match
     // we only *assume* is over (started, never marked finished) may still hold
@@ -3729,8 +3728,9 @@ pub fn to_view(m: &NormalizedMatch, tz: &TimeZone, now: Timestamp, hour24: bool)
     // labelled with its date and abbreviation (e.g. "Wed, Jun 24 · 6:00 PM EDT") —
     // the local date+time at the venue. The date is included because the venue can
     // sit on a different calendar day than the viewer, which showing only the time
-    // would silently hide. Empty otherwise (esports has no venue tz).
-    let venue_label = if date_only {
+    // would silently hide. Empty otherwise (esports has no venue tz), and for a
+    // date-only row, which has no real start to convert.
+    let venue_label = if m.date_only {
         String::new()
     } else {
         m.venue_tz
@@ -3753,7 +3753,9 @@ pub fn to_view(m: &NormalizedMatch, tz: &TimeZone, now: Timestamp, hour24: bool)
         league: m.league.clone(),
         series_name: m.series_name.clone(),
         status,
-        clock_label: if date_only {
+        // A date-only row's noon anchor would read as an announced start, so its
+        // time cell stays blank; the day heading still carries the date.
+        clock_label: if m.date_only {
             String::new()
         } else {
             time_label(local.time(), hour24)
@@ -4183,12 +4185,12 @@ pub fn collapse_wrc_days(views: Vec<MatchView>, tz: &TimeZone, snap: &Snapshot) 
 
     // Leg ordinal + power-stage flag per (event, local day), taken from the whole
     // rally in the snapshot — not just the windowed subset — so a single-day view
-    // still numbers its leg from the rally's first day. (Placeholder rows without a
-    // venue tz are skipped; a real WRC stage always has one.)
+    // still numbers its leg from the rally's first day. (Date-only placeholders are
+    // skipped: they aren't stages.)
     let mut days_by_event: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut power_days: HashSet<(String, String)> = HashSet::new();
     for m in &snap.matches {
-        if m.sport != Sport::Motorsport || m.league != "WRC" || m.venue_tz.is_none() {
+        if m.sport != Sport::Motorsport || m.league != "WRC" || m.date_only {
             continue;
         }
         let event = full_event_name(&m.league, &m.series_name);
@@ -4378,16 +4380,15 @@ pub fn matches_in_window(
         // still reads as live, stored that way or inferred here: a late-evening series
         // that started before local midnight keeps `begin_at` on the previous day, so
         // once the day ticks over it falls out of the "today onward" window even while
-        // it's on air. A date-only row's noon anchor is not a start time, so it isn't
-        // inferred live here and only a stored live status carries it. `live_from`
-        // (Some only for the homepage) admits such a match back, bounded to a short
-        // grace so a provider that leaves a match stuck `live` doesn't pin it here
-        // forever. The two bands are disjoint (`live_from < start`), so no double-count.
+        // it's on air. A date-only row is never inferred live, so only a stored live
+        // status carries it. `live_from` (Some only for the homepage) admits such a
+        // match back, bounded to a short grace so a provider that leaves a match stuck
+        // `live` doesn't pin it here forever. The two bands are disjoint
+        // (`live_from < start`), so no double-count.
         .filter(|m| {
             (m.begin_at >= start && m.begin_at < end)
                 || (live_from.is_some_and(|lf| m.begin_at >= lf && m.begin_at < start)
-                    && (m.status == MatchStatus::Live
-                        || (!m.date_only && effective_status(m, now) == MatchStatus::Live)))
+                    && effective_status(m, now) == MatchStatus::Live)
         })
         .map(|m| to_view(m, tz, now, hour24))
         .collect()
@@ -8011,7 +8012,7 @@ mod tests {
             wrc_stage(105, "SS17 Wolf Power Stage", series, "2026-06-28T11:12:00Z"),
         ];
         // A different rally with no published timetable stays a date-only
-        // placeholder (no venue tz) and must pass through untouched.
+        // placeholder and must pass through untouched.
         let mut placeholder = NormalizedMatch::team_sport(
             200,
             Sport::Motorsport,
@@ -8032,6 +8033,7 @@ mod tests {
             },
         );
         placeholder.series_name = "Rally Estonia 2026".to_string();
+        placeholder.date_only = true;
         matches.push(placeholder);
         // An F1 session shares the sport but must keep its own per-session row.
         let mut f1 = NormalizedMatch::team_sport(
@@ -8110,6 +8112,45 @@ mod tests {
             .unwrap()
             .clock_label;
         assert!(rally_clock.is_empty(), "{rally_clock:?}");
+    }
+
+    #[test]
+    fn collapse_numbers_the_days_of_a_rally_in_an_unmapped_country() {
+        let series = "Rally Somewhere 2026";
+        let mut matches: Vec<NormalizedMatch> = [
+            wrc_stage(1, "SS1", series, "2026-06-25T16:00:00Z"),
+            wrc_stage(2, "SS2", series, "2026-06-26T06:00:00Z"),
+        ]
+        .into_iter()
+        .map(|mut m| {
+            m.venue_tz = None;
+            m
+        })
+        .collect();
+        // The rally's placeholder, a day before its first stage, is not a day of it.
+        let mut placeholder = wrc_stage(3, "Rally Somewhere", series, "2026-06-24T12:00:00Z");
+        placeholder.date_only = true;
+        matches.push(placeholder);
+        let tz = TimeZone::UTC;
+        let now = "2026-06-20T00:00:00Z".parse::<Timestamp>().unwrap();
+        let snap = snapshot_from(matches, now);
+        let views = snap
+            .matches
+            .iter()
+            .map(|m| to_view(m, &tz, now, true))
+            .collect();
+        let rows: Vec<(String, String)> = collapse_wrc_days(views, &tz, &snap)
+            .into_iter()
+            .map(|m| (m.team_a.label, m.clock_label))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Rally Somewhere".to_string(), String::new()),
+                ("Day 1".to_string(), "16:00".to_string()),
+                ("Day 2".to_string(), "06:00".to_string())
+            ]
+        );
     }
 
     fn tft_session(id: i64, label: &str, series: &str, begin: &str) -> NormalizedMatch {
@@ -8560,6 +8601,21 @@ mod tests {
         m.status = MatchStatus::Finished;
         m.begin_at = now - SignedDuration::from_hours(1);
         assert_eq!(effective_status(&m, now), MatchStatus::Finished);
+    }
+
+    #[test]
+    fn effective_status_never_infers_a_date_only_row_live() {
+        let noon = "2026-01-22T12:00:00Z".parse::<Timestamp>().unwrap();
+        let mut m = at(noon, MatchStatus::Upcoming);
+        m.date_only = true;
+        let status = |m: &NormalizedMatch, now: &str| effective_status(m, now.parse().unwrap());
+        assert_eq!(status(&m, "2026-01-22T13:00:00Z"), MatchStatus::Upcoming);
+        // 23:59 on the row's date at UTC−10, then midnight there.
+        assert_eq!(status(&m, "2026-01-23T09:59:00Z"), MatchStatus::Upcoming);
+        assert_eq!(status(&m, "2026-01-23T10:00:00Z"), MatchStatus::Finished);
+        // A source that reports it live is believed.
+        m.status = MatchStatus::Live;
+        assert_eq!(status(&m, "2026-01-22T13:00:00Z"), MatchStatus::Live);
     }
 
     #[test]
@@ -9514,6 +9570,22 @@ mod tests {
     }
 
     #[test]
+    fn cadence_stays_live_past_a_date_only_rows_anchor() {
+        let now = Timestamp::now();
+        let cadence = |hours_ago, date_only| {
+            let mut m = ms(
+                now - SignedDuration::from_hours(hours_ago),
+                MatchStatus::Upcoming,
+            );
+            m.date_only = date_only;
+            series_cadence(&[m], now, LIVE, NEAR, IDLE)
+        };
+        assert_eq!(cadence(1, true), LIVE);
+        assert_eq!(cadence(4, true), IDLE);
+        assert_eq!(cadence(1, false), IDLE);
+    }
+
+    #[test]
     fn cadence_picks_the_soonest_upcoming() {
         let now = Timestamp::now();
         // A far event and a within-the-hour event in the same series → live wins.
@@ -10198,6 +10270,8 @@ mod tests {
         let mut m = at(noon, MatchStatus::Upcoming);
         m.sport = Sport::Motorsport;
         m.league = "WRC".into();
+        m.venue_tz = Some("Europe/Paris".into());
+        m.date_only = true;
         let view = to_view(&m, &la, noon, false);
         assert_eq!(view.clock_label, "");
         assert!(view.venue_label.is_empty(), "{:?}", view.venue_label);
@@ -10205,16 +10279,36 @@ mod tests {
     }
 
     #[test]
+    fn to_view_blanks_the_clock_for_date_only_tft_but_not_a_noon_broadcast() {
+        let la = crate::feed::zone("America/Los_Angeles").unwrap();
+        let noon = "2026-01-22T12:00:00Z".parse::<Timestamp>().unwrap();
+        let now = noon + SignedDuration::from_hours(1);
+        let mut m = at(noon, MatchStatus::Upcoming);
+        m.sport = Sport::Tft;
+        m.date_only = true;
+        let view = to_view(&m, &la, now, true);
+        assert_eq!(view.clock_label, "");
+        assert_eq!(view.date_label, "Thursday, January 22");
+        assert_eq!(view.status, MatchStatus::Upcoming);
+
+        // The same instant as a broadcast time is a real start.
+        m.date_only = false;
+        let view = to_view(&m, &la, now, true);
+        assert_eq!(view.clock_label, "04:00");
+        assert_eq!(view.status, MatchStatus::Live);
+    }
+
+    #[test]
     fn to_view_wec_placeholder_is_date_only_but_a_session_keeps_its_clock() {
         let la = crate::feed::zone("America/Los_Angeles").unwrap();
         let now = "2026-07-12T12:00:00Z".parse::<Timestamp>().unwrap();
 
-        // A WEC round with no published schedule: a noon-anchored placeholder with
-        // no venue tz → blank clock, no toggle (like WRC).
+        // A WEC round with no published schedule: a noon-anchored placeholder →
+        // blank clock, no toggle (like WRC).
         let mut ph = at(now, MatchStatus::Upcoming);
         ph.sport = Sport::Motorsport;
         ph.league = "WEC".into();
-        ph.venue_tz = None;
+        ph.date_only = true;
         let v = to_view(&ph, &la, now, false);
         assert_eq!(v.clock_label, "");
         assert!(v.venue_label.is_empty(), "{:?}", v.venue_label);

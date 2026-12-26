@@ -7,7 +7,7 @@
 //! [`NormalizedMatch`]: the session label is the one competitor label, and there
 //! is no opponent.
 
-use crate::feed::{NormalizedMatch, NormalizedTeam};
+use crate::feed::{NormalizedMatch, NormalizedTeam, date_only_status};
 use crate::types::{MatchStatus, Sport, StreamView};
 use jiff::{SignedDuration, Timestamp};
 
@@ -19,7 +19,7 @@ const TFT_ID_BASE: i64 = 40_000_000_000;
 /// How long after its start a session still reads as "live" when the feed gives
 /// no end time. TFT tournament days run long; a few hours is a safe window for a
 /// schedule site (we favor a correct schedule over live-score precision).
-const LIVE_WINDOW: SignedDuration = SignedDuration::from_hours(3);
+pub(crate) const LIVE_WINDOW: SignedDuration = SignedDuration::from_hours(3);
 
 /// One broadcast session of a TFT tournament.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,9 +35,10 @@ pub struct ParsedSession {
     /// CS2/LoL match.
     pub streams: Vec<StreamView>,
     /// Explicit match status override. `None` ⇒ derive from the clock via
-    /// `status_at`. Set for tournament-level (tier-3) rows, whose `begin_at` is the
-    /// range *start* — the clock's fixed live window would wrongly finish a
-    /// still-running multi-day event, so the scraped tournament status is used.
+    /// `status_at`, or `date_only_status` for a date-only row. Set for
+    /// tournament-level (tier-3) rows, whose `begin_at` is the range *start* — the
+    /// clock would wrongly finish a still-running multi-day event, so the scraped
+    /// tournament status is used.
     pub status: Option<MatchStatus>,
     /// What the row's id hashes in place of `session_label`, for a session whose
     /// label repeats within its tournament. `None` ⇒ the label.
@@ -106,7 +107,13 @@ pub fn session_to_match(s: &ParsedSession, now: Timestamp) -> NormalizedMatch {
         Sport::Tft,
         "TFT",
         s.begin_at,
-        s.status.unwrap_or_else(|| status_at(s.begin_at, now)),
+        s.status.unwrap_or_else(|| {
+            if s.date_only {
+                date_only_status(s.begin_at, now)
+            } else {
+                status_at(s.begin_at, now)
+            }
+        }),
         entity,
         empty,
     );
@@ -208,6 +215,25 @@ mod tests {
             session_to_match(&s("2026-07-10T10:00:00Z"), now).status,
             MatchStatus::Finished
         );
+    }
+
+    #[test]
+    fn a_date_only_session_is_upcoming_until_its_date_is_over() {
+        let s = ParsedSession {
+            tournament: "T".into(),
+            session_label: "S".into(),
+            begin_at: at("2026-07-10T12:00:00Z"),
+            tournament_url: String::new(),
+            streams: Vec::new(),
+            status: None,
+            session_key: None,
+            date_only: true,
+        };
+        let status = |now: &str| session_to_match(&s, at(now)).status;
+        assert_eq!(status("2026-07-10T14:00:00Z"), MatchStatus::Upcoming);
+        // Still the 10th at UTC−10, then midnight there.
+        assert_eq!(status("2026-07-11T09:59:00Z"), MatchStatus::Upcoming);
+        assert_eq!(status("2026-07-11T10:00:00Z"), MatchStatus::Finished);
     }
 
     #[test]

@@ -8,9 +8,9 @@
 
 use crate::http::DynError;
 use crate::types::{MatchStatus, Sport, StreamView};
-use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
+use jiff::{SignedDuration, Timestamp};
 
 /// 12:00:00, for anchoring a date-only value to the middle of its day so the
 /// calendar date survives a shift into any viewer's timezone.
@@ -99,11 +99,29 @@ pub struct NormalizedMatch {
     /// reload until the next live poll re-applies it. Empty unless live.
     pub live_detail: String,
     /// True when `begin_at` is only a date's nominal 12:00 UTC, not a real start:
-    /// a TFT day with no broadcast time, or a WRC, WEC or MotoGP event with no
-    /// timetable yet. A reminder on a row with a real time must not be moved onto
-    /// a row whose start is a guess, and such a row can't be inferred to be on air
-    /// after local midnight, so the two have to be told apart once stored.
+    /// a TFT day with no broadcast time, or a WRC, WEC or MotoGP event stored
+    /// without its session times. The anchor is not shown as a start time, and a
+    /// reminder on a row with a real time must not be moved onto a row whose start
+    /// is a guess, so the two have to be told apart once stored. For the status
+    /// such a row gets from the clock, see [`date_only_status`].
     pub date_only: bool,
+}
+
+/// How long after a date-only row's noon-UTC anchor its date ends at UTC−10, by
+/// when it is over almost everywhere.
+pub const DATE_ONLY_ENDS_AFTER: SignedDuration = SignedDuration::from_hours(22);
+
+/// The status the clock gives a date-only row whose source reports none. Play can
+/// start at any hour of the date, in a zone the row doesn't carry, so it is never
+/// inferred to be live: it is upcoming until the date is over
+/// ([`DATE_ONLY_ENDS_AFTER`]), then finished.
+#[must_use]
+pub fn date_only_status(begin_at: Timestamp, now: Timestamp) -> MatchStatus {
+    if now < begin_at + DATE_ONLY_ENDS_AFTER {
+        MatchStatus::Upcoming
+    } else {
+        MatchStatus::Finished
+    }
 }
 
 /// One game's in-progress state from a live scoreboard poll — what the live

@@ -572,8 +572,8 @@ fn sessions_to_matches(
         .collect();
     if out.is_empty() {
         // No schedule yet: a date-only placeholder anchored at noon UTC (so the
-        // viewer's day is right) for the race to come. No venue tz, so the view
-        // shows no clock and no venue toggle until the real times land.
+        // viewer's day is right) for the race to come. The view shows no clock and
+        // no venue toggle until the real times land.
         if let Some(day) = parse_date(&e.date_start) {
             let begin = day + SignedDuration::from_hours(12);
             let end = parse_date(&e.date_end).map_or(begin + SignedDuration::from_hours(30), |d| {
