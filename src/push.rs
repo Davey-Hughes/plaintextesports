@@ -55,6 +55,13 @@ pub fn vapid_key(cfg: &Config) -> Result<ES256KeyPair, DynError> {
     Ok(ES256KeyPair::from_bytes(&decode(&cfg.vapid_private)?)?)
 }
 
+/// The notification's tag: a browser replaces a notification it is showing with
+/// a new one of the same tag. One match's timers should replace each other;
+/// another sport's match with the same source id should not.
+fn notification_tag(r: &Reminder) -> String {
+    format!("{}-{}", r.sport, r.match_id)
+}
+
 /// Build the encrypted, VAPID-signed push request for a reminder.
 fn build_push_request(
     key: &ES256KeyPair,
@@ -72,7 +79,7 @@ fn build_push_request(
         "title": r.title,
         "body": r.body,
         "url": r.url,
-        "tag": r.match_id.to_string(),
+        "tag": notification_tag(r),
     })
     .to_string();
 
@@ -468,7 +475,10 @@ mod tests {
             Some(b"aes128gcm".as_ref())
         );
         let body = req.body();
-        assert!(!body.is_empty(), "{body:?}");
+        let auth = Auth::clone_from_slice(&[3u8; 16]);
+        let payload = web_push_native::decrypt(body.clone(), &ua_secret, &auth).unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(payload["tag"], "lol-1");
     }
 
     fn pending_reminder(match_id: i64, lead_ms: i64) -> Reminder {
@@ -491,6 +501,16 @@ mod tests {
             hour24: false,
             sent: false,
         }
+    }
+
+    #[test]
+    fn notification_tag_is_shared_by_one_matchs_timers_only() {
+        let hour = pending_reminder(42, 3_600_000);
+        let quarter = pending_reminder(42, 900_000);
+        assert_eq!(notification_tag(&hour), notification_tag(&quarter));
+        let mut other_sport = quarter.clone();
+        other_sport.sport = "cs2".into();
+        assert_ne!(notification_tag(&quarter), notification_tag(&other_sport));
     }
 
     #[test]

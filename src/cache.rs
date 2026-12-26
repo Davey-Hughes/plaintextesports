@@ -3112,12 +3112,37 @@ fn tft_poll_ids<'a>(
     ids
 }
 
+/// Re-attach the broadcasts and the MLB series ref, which the DB does not hold,
+/// to `rows` just reloaded from it. Each comes from the poll in `fresh`, or
+/// from the `previous` snapshot where the poll has none: a failed feed, or a
+/// match the poll no longer covers, is not in `fresh` at all. Keyed by sport as
+/// well, because source ids can repeat across sports.
+fn restore_extras(
+    rows: &mut [NormalizedMatch],
+    fresh: &[NormalizedMatch],
+    previous: &[NormalizedMatch],
+) {
+    let mut streams: HashMap<(Sport, i64), &[StreamView]> = HashMap::new();
+    let mut series: HashMap<(Sport, i64), crate::types::MlbSeriesRef> = HashMap::new();
+    // `fresh` goes last so that it wins.
+    for m in previous.iter().chain(fresh) {
+        if !m.streams.is_empty() {
+            streams.insert((m.sport, m.id), &m.streams);
+        }
+        if let Some(s) = m.mlb_series {
+            series.insert((m.sport, m.id), s);
+        }
+    }
+    for m in rows {
+        if let Some(s) = streams.get(&(m.sport, m.id)) {
+            m.streams = s.to_vec();
+        }
+        m.mlb_series = series.get(&(m.sport, m.id)).copied();
+    }
+}
+
 /// Persist freshly polled matches (if a store is present) and refresh the
 /// in-memory snapshot. Synchronous — no `.await` while touching the DB.
-/// The per-match fields a poll carries that the DB does not persist, so they
-/// have to be re-attached by id after a reload.
-type LiveExtras = (Vec<StreamView>, Option<crate::types::MlbSeriesRef>);
-
 // A flat procedure: long because it has many steps, not because it nests.
 // A reviewer is the right check on that, not a line count.
 #[allow(clippy::too_many_lines)]
@@ -3223,40 +3248,14 @@ fn apply_poll(
                 // Re-filter against the current tier config (catches rows stored
                 // under a wider prior config, and new allow/deny entries).
                 retain_configured_tiers(&mut all, config());
-                // Streams/broadcasts and the MLB series ref aren't persisted to the
-                // DB, so the reload drops them; re-attach them from this poll's fresh
-                // fetch (keyed by match id) so the detail page still has them. (The
-                // motorsport result ref IS persisted now — see store.rs — so it
-                // survives the reload directly, which is why a finished WRC stage
-                // still renders its results after a restart.)
-                let mut live: HashMap<i64, LiveExtras> = fresh
-                    .into_iter()
-                    .filter(|m| !m.streams.is_empty() || m.mlb_series.is_some())
-                    .map(|m| (m.id, (m.streams, m.mlb_series)))
-                    .collect();
-                // Carry forward streams for matches this poll didn't refetch: a
-                // sport on a slow cadence (TFT — CompeteTFT fully refreshes one
-                // tournament per cycle, round-robin) isn't in every poll's
-                // `fresh`, so without this its
-                // in-memory streams would blink out on the intervening cycles.
-                // `fresh` still wins (only fills gaps), so refetched matches update.
-                {
-                    let prev = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
-                    for m in &prev.matches {
-                        if !m.streams.is_empty() {
-                            live.entry(m.id)
-                                .or_insert_with(|| (m.streams.clone(), m.mlb_series));
-                        }
-                    }
-                }
-                for m in &mut all {
-                    if let Some((s, series)) = live.remove(&m.id) {
-                        if !s.is_empty() {
-                            m.streams = s;
-                        }
-                        m.mlb_series = series;
-                    }
-                }
+                restore_extras(
+                    &mut all,
+                    &fresh,
+                    &SNAPSHOT
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .matches,
+                );
                 let mut snap = SNAPSHOT.write().unwrap_or_else(PoisonError::into_inner);
                 // The reload carries this cycle's fetch; anything the live fast lane
                 // fetched since the cycle began is newer, so put it back on top.
@@ -9111,6 +9110,78 @@ mod tests {
         let cs = event_link(Sport::Cs2, "BLAST Premier", Some("  "));
         assert!(cs.starts_with("https://liquipedia.net/counterstrike/index.php?search="));
         assert!(cs.contains("BLAST%20Premier"));
+    }
+
+    /// A match with the given broadcast, if any, and MLB series length, if any.
+    fn with_extras(
+        sport: Sport,
+        stream: Option<&str>,
+        games_in_series: Option<i32>,
+    ) -> NormalizedMatch {
+        let mut m = at(Timestamp::now(), MatchStatus::Upcoming);
+        m.sport = sport;
+        m.streams = stream
+            .map(|url| StreamView {
+                url: url.into(),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect();
+        m.mlb_series = games_in_series.map(|n| crate::types::MlbSeriesRef {
+            team_id_a: 1,
+            team_id_b: 2,
+            game_number: 1,
+            games_in_series: n,
+        });
+        m
+    }
+
+    /// The broadcast urls and MLB series length `m` holds.
+    fn extras(m: &NormalizedMatch) -> (Vec<&str>, Option<i32>) {
+        (
+            m.streams.iter().map(|s| s.url.as_str()).collect(),
+            m.mlb_series.map(|s| s.games_in_series),
+        )
+    }
+
+    #[test]
+    fn restore_extras_keeps_two_sports_sharing_an_id_apart() {
+        let reloaded = || {
+            [
+                with_extras(Sport::Mlb, None, None),
+                with_extras(Sport::Soccer, None, None),
+            ]
+        };
+        let held = [
+            with_extras(Sport::Mlb, None, Some(3)),
+            with_extras(Sport::Soccer, Some("epl"), None),
+        ];
+        // Whether the poll or the previous snapshot supplies them.
+        for (fresh, previous) in [(&held[..], &[][..]), (&[][..], &held[..])] {
+            let mut rows = reloaded();
+            restore_extras(&mut rows, fresh, previous);
+            assert_eq!(extras(&rows[0]), (vec![], Some(3)));
+            assert_eq!(extras(&rows[1]), (vec!["epl"], None));
+        }
+    }
+
+    #[test]
+    fn restore_extras_takes_each_field_from_the_poll_else_the_previous_snapshot() {
+        let mlb = |stream, series| with_extras(Sport::Mlb, stream, series);
+        let previous = [mlb(Some("old"), Some(3))];
+        for (fresh, want) in [
+            // Not polled this time.
+            (vec![], (vec!["old"], Some(3))),
+            // Polled with neither, one or both.
+            (vec![mlb(None, None)], (vec!["old"], Some(3))),
+            (vec![mlb(None, Some(4))], (vec!["old"], Some(4))),
+            (vec![mlb(Some("new"), None)], (vec!["new"], Some(3))),
+            (vec![mlb(Some("new"), Some(4))], (vec!["new"], Some(4))),
+        ] {
+            let mut rows = [mlb(None, None)];
+            restore_extras(&mut rows, &fresh, &previous);
+            assert_eq!(extras(&rows[0]), want);
+        }
     }
 
     #[test]
