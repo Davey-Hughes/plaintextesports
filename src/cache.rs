@@ -4375,16 +4375,19 @@ pub fn matches_in_window(
         .filter(|m| m.sport.traditional() == traditional)
         .filter(|m| sport.is_none_or(|g| m.sport == g))
         // The window itself, plus a carry-over for a match that began before it but
-        // is still live: a late-evening series that started before local midnight
-        // keeps `begin_at` on the previous day, so once the day ticks over it falls
-        // out of the "today onward" window even while it's on air. `live_from`
+        // still reads as live, stored that way or inferred here: a late-evening series
+        // that started before local midnight keeps `begin_at` on the previous day, so
+        // once the day ticks over it falls out of the "today onward" window even while
+        // it's on air. A date-only row's noon anchor is not a start time, so it isn't
+        // inferred live here and only a stored live status carries it. `live_from`
         // (Some only for the homepage) admits such a match back, bounded to a short
         // grace so a provider that leaves a match stuck `live` doesn't pin it here
         // forever. The two bands are disjoint (`live_from < start`), so no double-count.
         .filter(|m| {
             (m.begin_at >= start && m.begin_at < end)
-                || (m.status == MatchStatus::Live
-                    && live_from.is_some_and(|lf| m.begin_at >= lf && m.begin_at < start))
+                || (live_from.is_some_and(|lf| m.begin_at >= lf && m.begin_at < start)
+                    && (m.status == MatchStatus::Live
+                        || (!m.date_only && effective_status(m, now) == MatchStatus::Live)))
         })
         .map(|m| to_view(m, tz, now, hour24))
         .collect()
@@ -4450,6 +4453,7 @@ fn assemble_schedule_view(
 /// the homepage. Covers a late series that started before midnight (so it doesn't
 /// vanish the instant the day rolls over) while bounding a provider that leaves a
 /// finished match stuck `live` — after this many hours it drops off on its own.
+/// A match only inferred to be live drops off sooner, at [`LIVE_GRACE`].
 const LIVE_CARRYOVER_HOURS: i64 = 8;
 
 /// The snapshot-dependent phase of the homepage view: filter the window, surface
@@ -10384,6 +10388,59 @@ mod tests {
             &cached(vec![], false, MOTOR_RESULT_TTL_MIN + 1),
             now
         ));
+    }
+
+    #[test]
+    fn homepage_carries_an_inferred_live_match_past_midnight_until_the_grace_ends() {
+        // 00:30 on Jun 30. The feed still calls both matches upcoming.
+        let now = "2026-06-30T00:30:00Z".parse::<Timestamp>().unwrap();
+        let tz = &TimeZone::UTC;
+        let on_air = at(
+            now - LIVE_GRACE + SignedDuration::from_mins(1),
+            MatchStatus::Upcoming,
+        );
+        let mut expired = at(now - LIVE_GRACE, MatchStatus::Upcoming);
+        expired.id = 2;
+        let snap = snapshot_from(vec![expired, on_air], now);
+
+        let view = homepage_render(&snap, config(), now, "all", tz, true);
+        let rows: Vec<_> = view
+            .days
+            .iter()
+            .flat_map(|d| d.leagues.iter().map(move |lg| (d, lg)))
+            .flat_map(|(d, lg)| lg.matches.iter().map(move |m| (d, m)))
+            .map(|(d, m)| (d.day_key.as_str(), m.id, m.status))
+            .collect();
+        // Under the day it started, not under today.
+        assert_eq!(rows, [("2026-06-29", 1, MatchStatus::Live)]);
+        assert_eq!(view.today_key, "2026-06-30");
+
+        // Today's own page (no `live_from`) leaves it to the day before.
+        let start = local_day_start(tz, tz.to_datetime(now).date());
+        let end = start + SignedDuration::from_hours(24);
+        let day = matches_in_window(&snap, false, None, start, end, tz, now, true, None);
+        assert_eq!(day, []);
+    }
+
+    #[test]
+    fn homepage_carries_a_date_only_row_only_when_it_is_stored_as_live() {
+        // 00:30 on Jul 1 in Tokyo, 3.5 h after the row's nominal noon UTC.
+        let now = "2026-06-30T15:30:00Z".parse::<Timestamp>().unwrap();
+        let tz = crate::feed::zone("Asia/Tokyo").unwrap();
+        let noon = "2026-06-30T12:00:00Z".parse().unwrap();
+        let carried = |status, date_only| {
+            let mut m = at(noon, status);
+            m.sport = Sport::Tft;
+            m.date_only = date_only;
+            let snap = snapshot_from(vec![m], now);
+            homepage_rows(&snap, config(), now, "all", &tz, true)
+                .0
+                .len()
+        };
+        assert_eq!(carried(MatchStatus::Upcoming, true), 0);
+        assert_eq!(carried(MatchStatus::Live, true), 1);
+        // A broadcast time that happens to be noon UTC is a real start.
+        assert_eq!(carried(MatchStatus::Upcoming, false), 1);
     }
 
     #[test]

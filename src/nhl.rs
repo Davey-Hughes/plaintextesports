@@ -116,9 +116,11 @@ impl RawTeam {
     }
 }
 
-/// Map the NHL's game/schedule state to our status.
+/// Map the NHL's game/schedule state to our status. A postponed game keeps
+/// `gameState` "FUT" and its old start time, so only the schedule state tells it
+/// from one that is due to be played.
 fn status_of(game_state: &str, schedule_state: &str) -> MatchStatus {
-    if schedule_state.eq_ignore_ascii_case("CNCL") {
+    if matches!(schedule_state.to_ascii_uppercase().as_str(), "CNCL" | "PPD") {
         return MatchStatus::Canceled;
     }
     match game_state {
@@ -1613,6 +1615,19 @@ mod tests {
         assert_eq!(games[1].status, MatchStatus::Finished);
         assert_eq!(games[1].team_a.score, Some(2));
         assert_eq!(games[1].team_b.score, Some(5));
+    }
+
+    /// Calgary at Los Angeles, postponed on 2025-01-08: the schedule's own fields and values, trimmed.
+    #[test]
+    fn a_postponed_game_is_canceled_though_its_game_state_is_still_future() {
+        let json = r#"{"id":2024020653,"gameType":2,"startTimeUTC":"2025-01-09T03:30:00Z",
+           "venueTimezone":"America/Los_Angeles","gameState":"FUT","gameScheduleState":"PPD",
+           "awayTeam":{"commonName":{"default":"Flames"},"placeName":{"default":"Calgary"},"abbrev":"CGY"},
+           "homeTeam":{"commonName":{"default":"Kings"},"placeName":{"default":"Los Angeles"},"abbrev":"LAK"}}"#;
+        let game = to_match(serde_json::from_str(json).unwrap()).unwrap();
+        assert_eq!(game.status, MatchStatus::Canceled);
+        assert_eq!(status_of("FUT", "CNCL"), MatchStatus::Canceled);
+        assert_eq!(status_of("FUT", "OK"), MatchStatus::Upcoming);
     }
 
     #[test]

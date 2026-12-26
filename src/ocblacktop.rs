@@ -259,6 +259,7 @@ fn rally_to_match(r: &Rally, now: Timestamp) -> Option<NormalizedMatch> {
         status,
         &r.location,
     );
+    m.date_only = true;
     // The rally row links to the event's overall classification (empty session).
     m.motor_result_ref = Some(crate::types::MotorResultRef {
         series: "WRC".to_string(),
@@ -579,7 +580,7 @@ fn sessions_to_matches(
                 d + SignedDuration::from_hours(24)
             });
             let status = status_of(&e.status, begin, end, now);
-            out.push(motorsport_match(
+            let mut m = motorsport_match(
                 session_match_id(id_base, &e.id, None),
                 league,
                 "Race",
@@ -588,7 +589,9 @@ fn sessions_to_matches(
                 begin,
                 status,
                 &e.location,
-            ));
+            );
+            m.date_only = true;
+            out.push(m);
         }
     }
     out
@@ -1159,6 +1162,7 @@ mod tests {
         // Date-only: anchored at noon UTC so the viewer's day stays Jan 22, and
         // no venue tz (there's no session time to localise).
         assert_eq!(mc.begin_at.to_string(), "2026-01-22T12:00:00Z");
+        assert!(mc.date_only);
         assert_eq!(mc.venue_tz, None);
         assert_eq!(mc.status, MatchStatus::Upcoming);
         assert_eq!(mc.team_a_logo, "https://flagcdn.com/mc.svg");
@@ -1206,6 +1210,7 @@ mod tests {
             ms.iter()
                 .all(|m| m.venue_tz.as_deref() == Some("Europe/Athens"))
         );
+        assert!(ms.iter().all(|m| !m.date_only));
         let ss1 = ms.iter().find(|m| m.team_a.label == "SS1 EKO SSS").unwrap();
         assert_eq!(ss1.begin_at.to_string(), "2026-06-25T16:02:00Z");
         assert_eq!(ss1.status, MatchStatus::Finished);
@@ -1313,6 +1318,7 @@ mod tests {
             ms.iter()
                 .all(|m| m.league == "WEC" && m.series_name == "24 Hours of Le Mans 2025")
         );
+        assert!(ms.iter().all(|m| !m.date_only));
         // Each session is labelled by its published name and carries the venue
         // tz, so every row gets the venue-local toggle (FR → Paris).
         assert!(
@@ -1352,6 +1358,7 @@ mod tests {
         assert_eq!(ms.len(), 1);
         let m = &ms[0];
         assert_eq!(m.begin_at.to_string(), "2026-11-07T12:00:00Z");
+        assert!(m.date_only);
         assert_eq!(m.venue_tz, None);
         assert_eq!(m.team_a.label, "Race");
         // Same id the real race will take, so it upserts in place once published.

@@ -98,9 +98,11 @@ pub struct NormalizedMatch {
     /// set by the live fast lane. In-memory only, like `streams` — empty after a
     /// reload until the next live poll re-applies it. Empty unless live.
     pub live_detail: String,
-    /// True when `begin_at` is only a date's nominal 12:00 UTC, not a broadcast
-    /// time. A reminder on a row with a real time must not be moved onto a row
-    /// whose start is a guess, so the two have to be told apart once stored.
+    /// True when `begin_at` is only a date's nominal 12:00 UTC, not a real start:
+    /// a TFT day with no broadcast time, or a WRC, WEC or MotoGP event with no
+    /// timetable yet. A reminder on a row with a real time must not be moved onto
+    /// a row whose start is a guess, and such a row can't be inferred to be on air
+    /// after local midnight, so the two have to be told apart once stored.
     pub date_only: bool,
 }
 

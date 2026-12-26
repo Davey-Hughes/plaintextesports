@@ -57,3 +57,9 @@ Edit the allowlist/denylist in [`src/tiering.rs`](../src/tiering.rs):
 The PandaScore free tier has no real-time score feed, so "live" is inferred
 (start time passed, not yet finished) and scores update on the next poll, not
 instantly. Recent results depend on what the free tier returns.
+
+A match that is still live at local midnight stays on the homepage under the day it
+started: for up to five hours from its start, or eight once it is stored as live
+(reported by the source, or worked out from the clock when a TFT or Orange Cat Blacktop
+feed was fetched). A row with only a date and no start time is carried only in the second
+case. A page for a single day or a date range lists a match only on the day it started.
