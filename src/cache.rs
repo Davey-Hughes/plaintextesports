@@ -5211,7 +5211,11 @@ pub fn reschedule_plan(
         }
 
         let begin = m.begin_at.as_millisecond();
-        let tz = resolve_tz(&unsent[0].tz, &cfg.tz);
+        // Each timer keeps the zone it was armed in, so one match's timers can
+        // hold different ones.
+        let seed_for = |r: &crate::store::Reminder| {
+            reminder_seed(m, r.lead_ms, &resolve_tz(&r.tz, &cfg.tz), r.hour24)
+        };
         // The heads-up is only worth firing while the match hasn't started beyond
         // the delivery grace.
         let grace_open = begin + crate::store::DELIVER_GRACE_MS > now_ms;
@@ -5224,7 +5228,7 @@ pub fn reschedule_plan(
         if crossed_earlier && grace_open {
             let mut subsumed = Vec::new();
             for r in &unsent {
-                let seed = reminder_seed(m, r.lead_ms, &tz, r.hour24);
+                let seed = seed_for(r);
                 if seed.notify_at_ms <= now_ms {
                     subsumed.push((*r).clone());
                 } else {
@@ -5234,7 +5238,7 @@ pub fn reschedule_plan(
             // One alert for the whole group — the body carries the new start with
             // an "earlier than scheduled" tag; lead/notify are irrelevant to a send.
             let rep = unsent[0];
-            let seed = reminder_seed(m, rep.lead_ms, &tz, rep.hour24);
+            let seed = seed_for(rep);
             let mut reminder = rep.clone();
             reminder.title.clone_from(&seed.title);
             reminder.body = format!("{} — earlier than scheduled", seed.body);
@@ -5242,7 +5246,7 @@ pub fn reschedule_plan(
             plan.alerts.push(CollapseAlert { reminder, subsumed });
         } else {
             for r in &unsent {
-                let seed = reminder_seed(m, r.lead_ms, &tz, r.hour24);
+                let seed = seed_for(r);
                 // A different link means `replace_tft_tournament` moved the
                 // reminder to another row, which can start at the same time.
                 if (r.notify_at_ms - seed.notify_at_ms).abs() >= RESCHEDULE_EPSILON_MS
@@ -10035,6 +10039,37 @@ mod tests {
         let plan = reschedule_plan(&[r], std::slice::from_ref(&m), NOW_MS);
         assert_eq!(plan.updates.len(), 1);
         assert_eq!(plan.updates[0].url, crate::types::match_path(m.sport, m.id));
+    }
+
+    #[test]
+    fn reschedule_words_each_timer_in_its_own_zone() {
+        let zoned = |lead_ms, tz: &str| crate::store::Reminder {
+            tz: tz.into(),
+            hour24: true,
+            ..rem(lead_ms, NOW_MS + 90 * MIN_MS)
+        };
+        let timers = [
+            zoned(HOUR_MS, "UTC"),
+            zoned(15 * MIN_MS, "America/New_York"),
+        ];
+        let bodies = |begin| {
+            let m = match_at(begin, MatchStatus::Upcoming);
+            let plan = reschedule_plan(&timers, &[m], NOW_MS);
+            let alerts: Vec<_> = plan.alerts.into_iter().map(|a| a.reminder.body).collect();
+            let updates: Vec<_> = plan.updates.into_iter().map(|r| r.body).collect();
+            (alerts, updates)
+        };
+
+        // Both timers still ahead: both are rewritten.
+        let (alerts, updates) = bodies(NOW_MS + 2 * HOUR_MS);
+        assert_eq!(alerts, Vec::<String>::new());
+        assert_eq!(updates, ["X · 00:13 UTC", "X · 19:13 EST"]);
+
+        // The hour timer has passed, so one alert goes out, worded from the first
+        // timer; the other is rewritten.
+        let (alerts, updates) = bodies(NOW_MS + 45 * MIN_MS);
+        assert_eq!(alerts, ["X · 22:58 UTC — earlier than scheduled"]);
+        assert_eq!(updates, ["X · 17:58 EST"]);
     }
 
     #[test]
