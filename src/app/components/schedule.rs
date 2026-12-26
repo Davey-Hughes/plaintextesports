@@ -455,7 +455,7 @@ fn editions_signature(e: &HashSet<(Sport, String, String)>) -> u64 {
 
 /// The schedule the home and day pages draw. A live row whose score is showing
 /// reads its place in the game ("Q2 4:08") from here, so a clock tick changes that
-/// one text and nothing else on the page.
+/// one text and nothing else in the day list.
 #[derive(Clone, Copy)]
 struct PageSchedule(Resource<Result<ScheduleView, ServerFnError>>);
 
@@ -581,9 +581,18 @@ fn glue_day_label(label: &str) -> String {
 /// the same chaining the event page does server-side. Only called when the
 /// schedule is narrowed to one event — one `(sport, league, series)`, the sport
 /// included because a chip name can span two games — so every match is the same
-/// edition and each output group is a single `LeagueGroup` built from its template.
+/// edition and each output group is a single `LeagueGroup` under one shared header.
 fn chain_single_event_days(days: Vec<DayGroup>) -> Vec<DayGroup> {
-    let Some(template) = days.iter().flat_map(|d| &d.leagues).next().cloned() else {
+    // The header alone: cloning the group would copy its rows too.
+    let Some((league, series_name, event_url)) =
+        days.iter().flat_map(|d| &d.leagues).next().map(|lg| {
+            (
+                lg.league.clone(),
+                lg.series_name.clone(),
+                lg.event_url.clone(),
+            )
+        })
+    else {
         return days;
     };
     // Flatten to (source day_key, source date label, match) in time order.
@@ -610,9 +619,9 @@ fn chain_single_event_days(days: Vec<DayGroup>) -> Vec<DayGroup> {
             day_key,
             day_label: span_from_date_labels(&first_label, &last_label),
             leagues: vec![crate::types::LeagueGroup {
-                league: template.league.clone(),
-                series_name: template.series_name.clone(),
-                event_url: template.event_url.clone(),
+                league: league.clone(),
+                series_name: series_name.clone(),
+                event_url: event_url.clone(),
                 bo,
                 matches,
             }],
@@ -780,8 +789,10 @@ pub(crate) fn ScheduleSection(
     Effect::new(move |_| {
         let (league, season) = if !traditional.get() {
             (String::new(), None)
-        } else if let Some(Ok(s)) = resource.get() {
-            let available: Vec<String> = leagues_for_games(&s, &games.get())
+        } else if let Some(Ok(s)) = &*resource.read() {
+            // Borrowed: `.get()` would copy every match on each refresh and
+            // filter change.
+            let available: Vec<String> = leagues_for_games(s, &games.get())
                 .into_iter()
                 .map(|(l, _)| l)
                 .collect();
@@ -797,7 +808,7 @@ pub(crate) fn ScheduleSection(
             match effective.as_slice() {
                 [only] if only == "F1" => (
                     "F1".to_string(),
-                    f1_season_round(&s).map(|(season, _)| season),
+                    f1_season_round(s).map(|(season, _)| season),
                 ),
                 [only] => (only.clone(), None),
                 _ => (String::new(), None),
@@ -2493,7 +2504,7 @@ mod tests {
         let h = 3_600_000i64;
         let fri8 = 1_000_000_000_000i64;
         // Calendar-grouped input: Fri {8pm}, Sat {1am, 8pm}.
-        let days = vec![
+        let mut days = vec![
             day("2026-07-03", "Friday, July 3", &[(fri8, "Friday, July 3")]),
             day(
                 "2026-07-04",
@@ -2504,8 +2515,20 @@ mod tests {
                 ],
             ),
         ];
+        days[0].leagues[0].event_url = "https://example.com/msi".into();
         let out = chain_single_event_days(days);
         assert_eq!(out.len(), 2, "Fri8pm+Sat1am chain; Sat8pm is a new night");
+        for night in &out {
+            let lg = &night.leagues[0];
+            assert_eq!(
+                (
+                    lg.league.as_str(),
+                    lg.series_name.as_str(),
+                    lg.event_url.as_str()
+                ),
+                ("MSI", "2026", "https://example.com/msi"),
+            );
+        }
         assert_eq!(out[0].leagues[0].matches.len(), 2);
         assert_eq!(out[0].day_key, "2026-07-03");
         assert_eq!(out[0].day_label, "Friday–Saturday, July 3–4");

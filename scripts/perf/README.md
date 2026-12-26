@@ -51,10 +51,10 @@ independently:
   `resource.get()` deep-clones the view): the chip row, the day list, and the
   empty-state check.
 
-Only *build* used to be measured, and it's the smaller half by allocation count —
-at n=1500 it's ~6.4k allocs against the component's ~11.6k. A change in the
-component layer (say, `chip_key` allocating once per league group) moves the
-render number and leaves build untouched, so profile the half you're changing.
+The halves are close in allocation count: at n=1500, ~4.5k for the build and
+~3.9k for the component. A change in the component layer (say, `chip_key`
+allocating once per league group) moves the render number and leaves build
+untouched, so profile the half you're changing.
 
 ## WASM bundle size
 

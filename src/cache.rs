@@ -4067,20 +4067,20 @@ fn group_by(mut views: Vec<MatchView>, tz: &TimeZone, chain: bool) -> Vec<DayGro
     // be laid out in the order their rows happened to arrive.
     views.sort_by(by_schedule_order);
     let mut days: Vec<DayGroup> = Vec::new();
-    let mut prev: Option<(i64, String)> = None; // (begin_at_ms, day_key) of the last view
+    let mut prev: Option<(i64, Date)> = None; // start (unix ms) and local date of the last view
     for v in views {
         let begin = Timestamp::from_millisecond(v.begin_at_ms).unwrap_or_else(|_| Timestamp::now());
-        let key = tz.to_datetime(begin).date().to_string();
+        let date = tz.to_datetime(begin).date();
         // Calendar-day grouping breaks on every date change; chain grouping breaks
         // only on a real gap between consecutive matches (so a run that crosses
         // midnight stays together, and a genuine >=8h break within a day — like the
         // next evening's slate — starts a new group even on the same calendar date).
         let start_new = match &prev {
-            Some((pms, pkey)) => {
+            Some((pms, pdate)) => {
                 if chain {
                     v.begin_at_ms - pms >= CHAIN_GAP_MS
                 } else {
-                    *pkey != key
+                    *pdate != date
                 }
             }
             None => true,
@@ -4088,7 +4088,7 @@ fn group_by(mut views: Vec<MatchView>, tz: &TimeZone, chain: bool) -> Vec<DayGro
         let vms = v.begin_at_ms;
         if start_new {
             days.push(DayGroup {
-                day_key: key.clone(),
+                day_key: date.to_string(),
                 day_label: String::new(),
                 leagues: Vec::new(),
             });
@@ -4114,7 +4114,7 @@ fn group_by(mut views: Vec<MatchView>, tz: &TimeZone, chain: bool) -> Vec<DayGro
                 matches: vec![v],
             }),
         }
-        prev = Some((vms, key));
+        prev = Some((vms, date));
     }
     for day in &mut days {
         // Label spans the group's first→last match; a single calendar day collapses
@@ -4175,13 +4175,20 @@ pub(crate) fn group_chains(views: Vec<MatchView>, tz: &TimeZone) -> Vec<DayGroup
 /// schedule condenses, so a 16-stage rally reads as a handful of day rows beside
 /// the other sports. Each day row anchors at that day's first stage (its real
 /// start time and venue-local clock). Non-WRC rows — placeholders, F1/WEC
-/// sessions, every other sport — pass straight through. Output is re-sorted by
-/// start time, which also reorders any events `next_motorsport_events` appended
-/// out of window. Idempotent on input with no timed WRC stages.
+/// sessions, every other sport — pass straight through. With no timed stage in
+/// view the rows come back untouched and in the order given.
 #[doc(hidden)]
 #[must_use]
 pub fn collapse_wrc_days(views: Vec<MatchView>, tz: &TimeZone, snap: &Snapshot) -> Vec<MatchView> {
     use std::collections::{BTreeSet, HashMap, HashSet};
+
+    let is_stage = |m: &MatchView| {
+        m.sport == Sport::Motorsport && m.league == "WRC" && !m.clock_label.is_empty()
+    };
+    // The index below reads the whole snapshot, and most pages show no rally.
+    if !views.iter().any(is_stage) {
+        return views;
+    }
 
     // Leg ordinal + power-stage flag per (event, local day), taken from the whole
     // rally in the snapshot — not just the windowed subset — so a single-day view
@@ -4204,7 +4211,7 @@ pub fn collapse_wrc_days(views: Vec<MatchView>, tz: &TimeZone, snap: &Snapshot) 
     collapse_days(
         views,
         tz,
-        |m| m.sport == Sport::Motorsport && m.league == "WRC" && !m.clock_label.is_empty(),
+        is_stage,
         |m| full_event_name(&m.league, &m.series_name),
         |_stages, event, day| {
             let ordinal = days_by_event
@@ -4224,10 +4231,9 @@ pub fn collapse_wrc_days(views: Vec<MatchView>, tz: &TimeZone, snap: &Snapshot) 
 /// rows into one representative row per `(event, local-day)` — labelled by
 /// `label_of`, linking to that day on the event page — while every other row
 /// passes straight through. The representative anchors at the day's first row (its
-/// real start time). Output is re-sorted by start time (which also reorders any
-/// out-of-window rows the homepage appended); with no target rows in view it's a
-/// cheap sort-and-return. The `event`-specific ordinal/label scan of the whole
-/// snapshot lives in each caller's `label_of` closure, since the filters differ.
+/// real start time). Output is sorted by start time. The `event`-specific
+/// ordinal/label scan of the whole snapshot lives in each caller, since the
+/// filters differ; callers skip both when no target row is in view.
 fn collapse_days(
     views: Vec<MatchView>,
     tz: &TimeZone,
@@ -4236,14 +4242,6 @@ fn collapse_days(
     label_of: impl Fn(&[MatchView], &str, &str) -> String,
 ) -> Vec<MatchView> {
     use std::collections::HashMap;
-
-    // Nothing to condense (every esports page; a traditional page with no such
-    // rows in window — the common case): just keep the input time-sorted.
-    if !views.iter().any(&is_target) {
-        let mut views = views;
-        views.sort_by(by_schedule_order);
-        return views;
-    }
 
     let mut out: Vec<MatchView> = Vec::new();
     let mut groups: HashMap<(String, String), Vec<MatchView>> = HashMap::new();
@@ -4318,10 +4316,17 @@ fn tft_day_label(
 /// Fold each TFT (event, local-day) group of session rows into one collapsed
 /// schedule row, like [`collapse_wrc_days`] does for rally stages: the home/day/
 /// range views show one "Day 2" / "Grand Finals" row linking to the event page
-/// (which lists every game), instead of a row per game. Non-TFT rows pass through.
+/// (which lists every game), instead of a row per game. Non-TFT rows pass through,
+/// and with no TFT row in view the rows come back in the order given.
 #[must_use]
 pub fn collapse_tft_days(views: Vec<MatchView>, tz: &TimeZone, snap: &Snapshot) -> Vec<MatchView> {
     use std::collections::{BTreeSet, HashMap};
+
+    let is_session = |m: &MatchView| m.sport == Sport::Tft;
+    // As in `collapse_wrc_days`: skip the snapshot scan when there's nothing to fold.
+    if !views.iter().any(is_session) {
+        return views;
+    }
 
     // Distinct local days per event (from the whole snapshot, not just the window)
     // for the ordinal fallback label.
@@ -4338,7 +4343,7 @@ pub fn collapse_tft_days(views: Vec<MatchView>, tz: &TimeZone, snap: &Snapshot) 
     collapse_days(
         views,
         tz,
-        |m| m.sport == Sport::Tft,
+        is_session,
         |m| full_event_name(&m.league, &m.series_name),
         |sessions, event, day| tft_day_label(sessions, event, day, &days_by_event),
     )
@@ -4508,7 +4513,8 @@ fn homepage_rows(
             }
         }
     }
-    // Condense each rally's stages into per-day rows and re-sort by start.
+    // Condense each rally's stages, and each TFT event's sessions, into per-day
+    // rows. They can come back unsorted: `group_days` puts them in order.
     let all = collapse_wrc_days(all, tz, snap);
     let all = collapse_tft_days(all, tz, snap);
     let meta = FreshMeta {
@@ -9041,6 +9047,39 @@ mod tests {
         v
     }
 
+    /// The day collapse leaves rows unsorted when it has nothing to fold, so the
+    /// homepage's order rests on the day grouping alone. Checked with a rally and
+    /// TFT sessions to fold, and with neither in view.
+    #[test]
+    fn homepage_reads_the_same_whatever_order_the_snapshot_is_in() {
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let mut matches = synthetic_matches(100, now);
+        for (id, begin) in [(1, "2026-07-01T11:00:00Z"), (2, "2026-07-01T12:00:00Z")] {
+            matches.push(tft_session(id, "Day 1 - Game 1", "Vegas Open 2026", begin));
+        }
+        let mixed = shuffled(matches.clone(), 0x5EED_2026_0630);
+        let render = |rows: &[NormalizedMatch], filter: &str| {
+            let snap = snapshot_from(rows.to_vec(), now);
+            homepage_render(&snap, config(), now, filter, &TimeZone::UTC, true)
+        };
+        for (filter, folded) in [("all", 1), ("trad", 4), ("cs2", 0), ("mlb", 0)] {
+            let page = render(&matches, filter);
+            let rows = || {
+                page.days
+                    .iter()
+                    .flat_map(|d| &d.leagues)
+                    .flat_map(|lg| &lg.matches)
+            };
+            assert_eq!(
+                rows().filter(|m| m.row_href.is_some()).count(),
+                folded,
+                "{filter}"
+            );
+            assert!(rows().count() > folded, "{filter}");
+            assert_eq!(render(&mixed, filter), page, "{filter}");
+        }
+    }
+
     /// Three TFT Regional Finals all open at 05:00, as on 2026-10-23. The day
     /// grouping opens a group the first time it meets an event, so if it trusted
     /// its input order, events that start together would come out in whatever
@@ -10675,16 +10714,18 @@ mod tests {
         m
     }
 
-    /// The homepage's rows for `filter`, as `(sport, id)` in schedule order.
+    /// The homepage's rows for `filter`, as `(sport, id)` in page order.
     fn homepage_ids(
         matches: Vec<NormalizedMatch>,
         now: Timestamp,
         filter: &str,
     ) -> Vec<(Sport, i64)> {
         let snap = snapshot_from(matches, now);
-        homepage_rows(&snap, config(), now, filter, &TimeZone::UTC, true)
-            .0
-            .into_iter()
+        homepage_render(&snap, config(), now, filter, &TimeZone::UTC, true)
+            .days
+            .iter()
+            .flat_map(|d| &d.leagues)
+            .flat_map(|lg| &lg.matches)
             .map(|m| (m.sport, m.id))
             .collect()
     }
@@ -10877,11 +10918,12 @@ mod tests {
 
         let view = homepage_render(&snap, cfg, now, "all", &tz, false);
         assert!(!view.days.is_empty(), "expected grouped days");
-        // Day groups must be in ascending day order.
+        // Each day heads one group, and the groups ascend.
         let keys: Vec<&str> = view.days.iter().map(|d| d.day_key.as_str()).collect();
         let mut sorted = keys.clone();
         sorted.sort_unstable();
-        assert_eq!(keys, sorted, "day groups should be time-sorted");
+        sorted.dedup();
+        assert_eq!(keys, sorted, "each day should head one group, in order");
     }
 
     #[test]
