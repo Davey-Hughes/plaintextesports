@@ -1284,13 +1284,33 @@ static BOX_SCORES: Lazy<std::sync::Mutex<HashMap<String, CachedBoxScore>>> =
 
 struct CachedBoxScore {
     bs: crate::types::BoxScore,
+    /// Start of the request that landed last, failed ones included: the retry clock.
     fetched_at: Timestamp,
+    /// Start of the request that returned `bs`, which is older than `fetched_at`
+    /// once a refetch has failed. `None` when `bs` only stands in for a failed
+    /// fetch: the unavailable placeholder or the copy from the DB.
+    doc_at: Option<Timestamp>,
     /// True when the last fetch returned an HTTP/parse error.
     errored: bool,
     /// The fetched document said the game was over, so it will not change.
     done: bool,
     /// We've seen the schedule or feed report that the game is still in progress.
     retry_live: bool,
+}
+
+impl CachedBoxScore {
+    /// The entry for a request started at `started_at`. `bs` is its document, or
+    /// what stands in for one if it `errored`.
+    fn new(bs: BoxScore, started_at: Timestamp, errored: bool, done: bool, live: bool) -> Self {
+        Self {
+            bs,
+            fetched_at: started_at,
+            doc_at: (!errored).then_some(started_at),
+            errored,
+            done,
+            retry_live: live || (!errored && !done),
+        }
+    }
 }
 
 /// Legacy rows may be missing play types or player IDs.
@@ -1330,18 +1350,12 @@ fn box_score_fresh(c: &CachedBoxScore, now: Timestamp, live: bool) -> bool {
     now - c.fetched_at < ttl
 }
 
-/// What to cache when a refetch fails: while `live`, the last real document if
-/// there is one, so a transient upstream error doesn't blank a section the
-/// reader is watching. A finished game can fall back to its durable final copy
-/// during an outage, even if it lacks the new plays.
-fn after_failed_fetch(
-    prev: Option<&CachedBoxScore>,
-    live: bool,
-    durable: Option<&BoxScore>,
-) -> BoxScore {
-    match prev {
-        Some(p) if live && !p.bs.unavailable => p.bs.clone(),
-        _ if !live && let Some(score) = durable => score.clone(),
+/// What stands in for the document when a fetch fails. A finished game can fall
+/// back to its durable final copy during an outage, even if it lacks the new
+/// plays. While `live`, [`insert_capped`] prefers the document already cached.
+fn after_failed_fetch(live: bool, durable: Option<&BoxScore>) -> BoxScore {
+    match durable {
+        Some(score) if !live => score.clone(),
         _ => crate::types::BoxScore {
             unavailable: true,
             ..Default::default()
@@ -1381,16 +1395,28 @@ const BOX_SCORE_CACHE_CAP: usize = 512;
 
 /// Insert into `map`, first evicting the oldest entry (by fetch time) when the map
 /// is at `cap` and the key is new — so it stays bounded. In-place updates of an
-/// existing key never evict. A late fetch can't unsettle a final entry.
+/// existing key never evict.
+///
+/// Requests for one game overlap and can finish out of order, so `val` is refused
+/// (and `false` returned) when the entry is final, or holds a document from a later
+/// request and `val` isn't final.
 fn insert_capped(
     map: &mut HashMap<String, CachedBoxScore>,
     key: String,
     mut val: CachedBoxScore,
     cap: usize,
 ) -> bool {
-    if let Some(current) = map.get(&key) {
-        if persist_box_score(current) {
+    if let Some(current) = map.get_mut(&key) {
+        let outdated = current.doc_at.is_some_and(|at| at > val.fetched_at);
+        if persist_box_score(current) || (outdated && !persist_box_score(&val)) {
             return false;
+        }
+        // A transient upstream error must not blank a section the reader is
+        // watching. Decided here, under the lock, so a document that landed while
+        // this request was failing is kept too.
+        if val.errored && val.retry_live && !current.bs.unavailable {
+            val.bs = std::mem::take(&mut current.bs);
+            val.doc_at = current.doc_at;
         }
         val.retry_live |= current.retry_live || (!current.errored && !current.done);
     }
@@ -1483,29 +1509,14 @@ pub async fn box_score(
     if let Some((row, at)) = &durable
         && row.is_fresh(*at, Timestamp::now())
     {
-        let c = CachedBoxScore {
-            bs: row.score.clone(),
-            fetched_at: *at,
-            errored: false,
-            done: true,
-            retry_live: false,
-        };
+        let c = CachedBoxScore::new(row.score.clone(), *at, false, true, false);
         return cache_box_score(&key, c, sport, false);
     }
     // 3. Fetch from upstream, then write through to memory (always) and DB
     //    (only for a final, real result).
     // Include upstream latency in the expiry window so the next poll can retry.
     let started_at = Timestamp::now();
-    let failed = || {
-        let cache = BOX_SCORES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        after_failed_fetch(
-            cache.get(&key),
-            live,
-            durable.as_ref().map(|(r, _)| &r.score),
-        )
-    };
+    let failed = || after_failed_fetch(live, durable.as_ref().map(|(r, _)| &r.score));
     let (bs, errored, done) = match sport {
         crate::types::Sport::Mlb => match crate::mlb::fetch_box_score(&HTTP, id).await {
             Ok((ls, raw, feed)) => (
@@ -1552,13 +1563,7 @@ pub async fn box_score(
         // No box score addressable by (sport, id).
         _ => (crate::types::BoxScore::default(), false, true),
     };
-    let c = CachedBoxScore {
-        bs,
-        fetched_at: started_at,
-        errored,
-        done,
-        retry_live: live || (!errored && !done),
-    };
+    let c = CachedBoxScore::new(bs, started_at, errored, done, live);
     cache_box_score(&key, c, sport, true)
 }
 
@@ -7546,12 +7551,9 @@ mod tests {
 
     #[test]
     fn box_score_cache_evicts_oldest_over_cap() {
-        let mk = |ms: i64| CachedBoxScore {
-            bs: crate::types::BoxScore::default(),
-            fetched_at: Timestamp::from_millisecond(ms).unwrap(),
-            errored: false,
-            done: false,
-            retry_live: false,
+        let mk = |ms: i64| {
+            let at = Timestamp::from_millisecond(ms).unwrap();
+            CachedBoxScore::new(BoxScore::default(), at, false, false, false)
         };
         let mut m: HashMap<String, CachedBoxScore> = HashMap::new();
         // Fill to cap (3) with increasing fetch times.
@@ -7581,13 +7583,37 @@ mod tests {
     }
 
     fn cached(done: bool, errored: bool, age_secs: i64, now: Timestamp) -> CachedBoxScore {
-        CachedBoxScore {
-            bs: crate::types::BoxScore::default(),
-            fetched_at: now - SignedDuration::from_secs(age_secs),
-            errored,
-            done,
-            retry_live: false,
-        }
+        let started_at = now - SignedDuration::from_secs(age_secs);
+        CachedBoxScore::new(BoxScore::default(), started_at, errored, done, false)
+    }
+
+    /// What [`box_score`] caches from a mid-game document, with the home score to
+    /// tell copies apart.
+    fn live_copy(home: &str, age_secs: i64, now: Timestamp) -> CachedBoxScore {
+        let mut line = crate::types::LineScore::default();
+        line.home.total = home.to_owned();
+        let bs = BoxScore {
+            line: Some(line),
+            ..Default::default()
+        };
+        let started_at = now - SignedDuration::from_secs(age_secs);
+        CachedBoxScore::new(bs, started_at, false, false, true)
+    }
+
+    fn home_score(bs: &BoxScore) -> Option<&str> {
+        bs.line.as_ref().map(|l| l.home.total.as_str())
+    }
+
+    /// What [`box_score`] caches when its request fails.
+    fn failed_copy(live: bool, age_secs: i64, now: Timestamp) -> CachedBoxScore {
+        let started_at = now - SignedDuration::from_secs(age_secs);
+        CachedBoxScore::new(
+            after_failed_fetch(live, None),
+            started_at,
+            true,
+            false,
+            live,
+        )
     }
 
     #[test]
@@ -7614,14 +7640,101 @@ mod tests {
         assert!(!box_score_fresh(&cached(false, false, 16, now), now, false));
     }
 
+    /// Put `copies` in the cache in the order given, which is the order their
+    /// requests finished in, and return the entry left.
+    fn after_landing(copies: Vec<CachedBoxScore>) -> CachedBoxScore {
+        let mut entries = HashMap::new();
+        for c in copies {
+            insert_capped(&mut entries, "nhl:1".to_owned(), c, 3);
+        }
+        entries.remove("nhl:1").unwrap()
+    }
+
+    #[test]
+    fn a_slow_response_cannot_replace_one_requested_after_it() {
+        let now = Timestamp::now();
+        let got = after_landing(vec![live_copy("3", 1, now), live_copy("2", 9, now)]);
+        assert_eq!(home_score(&got.bs), Some("3"));
+        assert_eq!(got.fetched_at, now - SignedDuration::from_secs(1));
+
+        // In order, the later one replaces the earlier.
+        let got = after_landing(vec![live_copy("2", 9, now), live_copy("3", 1, now)]);
+        assert_eq!(home_score(&got.bs), Some("3"));
+    }
+
+    #[test]
+    fn a_slow_failure_cannot_blank_or_age_a_later_document() {
+        let now = Timestamp::now();
+        for live in [true, false] {
+            let got = after_landing(vec![live_copy("3", 1, now), failed_copy(live, 9, now)]);
+            assert_eq!(home_score(&got.bs), Some("3"));
+            assert!(!got.errored);
+            assert_eq!(got.fetched_at, now - SignedDuration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn a_failed_refetch_restarts_the_retry_clock_but_not_the_document_age() {
+        let now = Timestamp::now();
+        let kept = || vec![live_copy("3", 20, now), failed_copy(true, 1, now)];
+        let got = after_landing(kept());
+        assert!(box_score_fresh(&got, now, true), "backs off");
+        assert!(!box_score_fresh(&got, now + LIVE_BOX_TTL, true), "retries");
+
+        // Requested before the kept document, so refused.
+        let mut copies = kept();
+        copies.push(live_copy("2", 25, now));
+        let got = after_landing(copies);
+        assert_eq!(home_score(&got.bs), Some("3"));
+        assert!(got.errored);
+
+        // Requested after the kept document but before the failure, so taken.
+        let mut copies = kept();
+        copies.push(live_copy("4", 10, now));
+        let got = after_landing(copies);
+        assert_eq!(home_score(&got.bs), Some("4"));
+        assert!(!got.errored);
+    }
+
+    #[test]
+    fn a_failure_with_nothing_kept_does_not_block_a_slower_success() {
+        let now = Timestamp::now();
+        let got = after_landing(vec![failed_copy(true, 1, now), live_copy("3", 9, now)]);
+        assert_eq!(home_score(&got.bs), Some("3"));
+        assert!(!got.errored);
+    }
+
+    #[test]
+    fn a_slow_final_response_replaces_a_later_live_one() {
+        let now = Timestamp::now();
+        let got = after_landing(vec![live_copy("3", 1, now), cached(true, false, 9, now)]);
+        assert!(persist_box_score(&got));
+    }
+
+    #[test]
+    fn a_reader_whose_response_was_refused_gets_the_cached_copy() {
+        let now = Timestamp::now();
+        let put = |c| cache_box_score("test:refused", c, Sport::Nhl, true);
+        put(live_copy("3", 1, now));
+        let served = put(live_copy("2", 9, now));
+        assert_eq!(home_score(&served), Some("3"));
+        assert!(served.pending);
+    }
+
     #[test]
     fn a_racing_preliminary_fetch_cannot_unsettle_a_final_box_score() {
         let now = Timestamp::now();
-        let mut entries = HashMap::new();
-        let key = "nhl:1".to_owned();
-        insert_capped(&mut entries, key.clone(), cached(true, false, 1, now), 3);
-        insert_capped(&mut entries, key.clone(), cached(false, false, 2, now), 3);
-        assert!(!served_box_score(&entries[&key], Sport::Nhl).pending);
+        // Requested before the final one, then after it: a live document and a failure.
+        for late in [
+            live_copy("3", 9, now),
+            live_copy("3", 1, now),
+            failed_copy(true, 1, now),
+            failed_copy(false, 1, now),
+        ] {
+            let got = after_landing(vec![cached(true, false, 5, now), late]);
+            assert!(persist_box_score(&got));
+            assert!(!served_box_score(&got, Sport::Nhl).pending);
+        }
     }
 
     #[test]
@@ -7642,9 +7755,9 @@ mod tests {
         )
         .unwrap();
         assert!(!row.is_fresh(now, now));
-        let fallback = after_failed_fetch(None, false, Some(&row.score));
+        let fallback = after_failed_fetch(false, Some(&row.score));
         assert_eq!(fallback.timeline[0].clock, "02:30");
-        assert!(after_failed_fetch(None, true, Some(&row.score)).unavailable);
+        assert!(after_failed_fetch(true, Some(&row.score)).unavailable);
 
         let current = StoredBoxScore {
             version: BOX_SCORE_VERSION,
@@ -7681,19 +7794,23 @@ mod tests {
     #[test]
     fn a_failed_refetch_keeps_the_last_good_box_score() {
         let now = Timestamp::now();
-        let mut good = cached(false, false, 20, now);
-        good.bs.line = Some(crate::types::LineScore::default());
-        assert!(!after_failed_fetch(Some(&good), true, None).unavailable);
-        assert!(after_failed_fetch(Some(&good), true, None).line.is_some());
+        let good = || live_copy("3", 40, now);
+        let failed = |live, age| failed_copy(live, age, now);
+        let got = after_landing(vec![good(), failed(true, 20)]);
+        assert_eq!(home_score(&got.bs), Some("3"));
+        assert!(!got.bs.unavailable);
         // A copy already kept through one failure survives a second.
-        good.errored = true;
-        assert!(after_failed_fetch(Some(&good), true, None).line.is_some());
+        let got = after_landing(vec![good(), failed(true, 20), failed(true, 0)]);
+        assert_eq!(home_score(&got.bs), Some("3"));
         // Not live: an earlier copy is not revived.
-        assert!(after_failed_fetch(Some(&good), false, None).unavailable);
-        let mut placeholder = cached(false, true, 20, now);
-        placeholder.bs.unavailable = true;
-        assert!(after_failed_fetch(Some(&placeholder), true, None).unavailable);
-        assert!(after_failed_fetch(None, true, None).unavailable);
+        assert!(
+            after_landing(vec![good(), failed(false, 20)])
+                .bs
+                .unavailable
+        );
+        let got = after_landing(vec![failed(true, 20), failed(true, 0)]);
+        assert!(got.bs.unavailable);
+        assert!(after_landing(vec![failed(true, 0)]).bs.unavailable);
     }
 
     #[test]
