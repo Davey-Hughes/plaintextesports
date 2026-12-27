@@ -85,10 +85,15 @@ pub(crate) fn effective_leads(
     overrides: &BTreeMap<String, Vec<i64>>,
     global: &[i64],
 ) -> Vec<i64> {
-    overrides
-        .get(key)
-        .cloned()
-        .unwrap_or_else(|| global.to_vec())
+    effective_lead_slice(key, overrides, global).to_vec()
+}
+
+pub(crate) fn effective_lead_slice<'a>(
+    key: &str,
+    overrides: &'a BTreeMap<String, Vec<i64>>,
+    global: &'a [i64],
+) -> &'a [i64] {
+    overrides.get(key).map_or(global, Vec::as_slice)
 }
 
 /// Split a match uid (`"{slug}-{id}"`, see [`crate::types::match_uid`]) back into

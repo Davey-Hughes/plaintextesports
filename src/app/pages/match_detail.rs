@@ -482,6 +482,7 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
     // session label, with no "vs"/"at" separator and no empty second team.
     let is_solo = m.sport.single_entity();
     let sport = m.sport;
+    let star_begin_ms = date_only_tft_begin_ms(&m);
     let (team_a, team_b) = (m.team_a.label, m.team_b.label);
     let (name_a, name_b) = (m.team_a.name, m.team_b.name);
     let (logo_a, logo_b) = (m.team_a.logo, m.team_b.logo);
@@ -494,6 +495,8 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
     let star_upcoming = matches!(m.status, MatchStatus::Upcoming);
     let (star_id, star_game, star_league) = (m.id, m.sport, m.league.clone());
     let (star_a, star_b) = (name_a.clone(), name_b.clone());
+    let star_event =
+        (star_begin_ms.is_some() && !m.series_name.is_empty()).then(|| event_name.clone());
     let vapid_ctx = use_context::<RwSignal<Option<String>>>();
     let match_star = move || {
         let push = vapid_ctx.is_some_and(|v| v.with(std::option::Option::is_some));
@@ -505,6 +508,8 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
                     league=star_league.clone()
                     team_a=star_a.clone()
                     team_b=star_b.clone()
+                    date_only_tft_begin_ms=star_begin_ms
+                    date_only_tft_event=star_event.clone()
                 />
             }
         })

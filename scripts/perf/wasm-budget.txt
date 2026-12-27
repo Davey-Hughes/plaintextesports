@@ -35,4 +35,8 @@
 # Raised 1008 -> 1161 on 2026-12-07: player profile routes render season
 # histories, team splits, and TFT tournament results in the hydration bundle.
 # The release bundle measures 1151 KiB gzip; allow the usual 10 KiB headroom.
-gzip_kb=1161
+# Raised 1161 -> 1172 on 2026-12-26: the date-only TFT star reacts to the
+# last effective match or subscription timer. The release bundle measures
+# 1,189,713 gzip bytes (1162 KiB rounded up); allow 10 KiB of headroom.
+# Reminder reconciliation in cache.rs is SSR-only.
+gzip_kb=1172

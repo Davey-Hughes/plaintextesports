@@ -1171,7 +1171,7 @@ fn reminder_insert_if_absent_sql() -> String {
 
 /// Arm or re-arm a single timer row, clearing any opt-out for its match. Used to
 /// re-include a match opted out of a scope (and by the store tests);
-/// [`set_match_reminders`] is the multi-timer entry point for an explicit star.
+/// `set_match_reminders` is the multi-timer entry point for an explicit star.
 ///
 /// # Errors
 ///
@@ -1182,37 +1182,53 @@ pub fn add_reminder(conn: &Connection, r: &Reminder) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Replace every timer `endpoint` holds on one starred match with exactly
-/// `reminders` (all on that match, one per lead offset). Clears any opt-out
-/// and drops stale *unsent* rows first, so changing a match's timer set leaves
-/// no orphans and never re-fires a timer that already went out. An empty slice
-/// leaves only the sent rows: a star whose every timer has passed asks for
-/// none. Atomic.
+#[derive(Default)]
+pub(crate) struct MatchReminderSet {
+    pub reminders: Vec<Reminder>,
+    pub keep_due_leads: Vec<i64>,
+}
+
+/// Replace unsent timers for one starred match and clear its opt-out.
+/// `build_set` can read saved subscriptions in the same transaction and name
+/// leads whose already-armed, currently due timers must survive a retry.
+/// Existing sent rows stay sent. If new reminders share a lead, the first wins.
 ///
 /// # Errors
 ///
 /// Returns a `rusqlite::Error` if the underlying SQLite call fails.
-pub fn set_match_reminders(
+pub(crate) fn set_match_reminders(
     conn: &Connection,
     endpoint: &str,
     match_id: i64,
     sport: &str,
-    reminders: &[Reminder],
+    now_ms: i64,
+    build_set: impl FnOnce(&Connection) -> rusqlite::Result<MatchReminderSet>,
 ) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM exclusions WHERE endpoint=?1 AND match_id=?2 AND sport=?3",
         params![endpoint, match_id, sport],
     )?;
-    tx.execute(
-        "DELETE FROM reminders WHERE endpoint=?1 AND match_id=?2 AND sport=?3 AND sent=0",
-        params![endpoint, match_id, sport],
-    )?;
-    // Insert-if-absent so an already-sent timer for one of these offsets stays
-    // sent (the stale unsent ones were just cleared, so this re-arms the rest).
+    let MatchReminderSet {
+        reminders,
+        keep_due_leads,
+    } = build_set(&tx)?;
+    let delete = "DELETE FROM reminders WHERE endpoint=?1 AND match_id=?2 AND sport=?3 AND sent=0";
+    if keep_due_leads.is_empty() {
+        tx.execute(delete, params![endpoint, match_id, sport])?;
+    } else {
+        // The list only contains integer lead offsets, never raw request text.
+        let leads = join_lead_list(&keep_due_leads);
+        let window = due_reminder_window("?4");
+        tx.execute(
+            &format!("{delete} AND NOT (lead_ms IN ({leads}) AND {window})"),
+            params![endpoint, match_id, sport, now_ms],
+        )?;
+    }
+    // Preserved due and sent timers win over new rows with the same key.
     let sql = reminder_insert_if_absent_sql();
     for r in reminders {
-        tx.execute(&sql, &reminder_params(r)[..])?;
+        tx.execute(&sql, &reminder_params(&r)[..])?;
     }
     tx.commit()
 }
@@ -1319,13 +1335,11 @@ pub fn remove_reminder(
 ///
 /// Returns a `rusqlite::Error` if the underlying SQLite call fails.
 pub fn due_reminders(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<Reminder>> {
-    // The bounds are trusted i64 consts, so inlining them is injection-safe.
+    let window = due_reminder_window("?1");
     let mut stmt = conn.prepare(&format!(
         "SELECT endpoint, p256dh, auth, match_id, lead_ms, notify_at_ms, title, body, url, sport
          FROM reminders
-         WHERE sent = 0 AND notify_at_ms <= ?1
-           AND ?1 < notify_at_ms + lead_ms + {DELIVER_GRACE_MS}
-           AND ?1 < notify_at_ms + {MAX_LATE_MS}
+         WHERE sent = 0 AND {window}
          ORDER BY notify_at_ms",
     ))?;
     let rows = stmt.query_map([now_ms], |r| {
@@ -1351,6 +1365,15 @@ pub fn due_reminders(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<Rem
         })
     })?;
     rows.collect()
+}
+
+/// The SQL delivery window, shared by the sender and replacement of a star.
+fn due_reminder_window(now_param: &str) -> String {
+    format!(
+        "notify_at_ms <= {now_param}
+         AND {now_param} < notify_at_ms + lead_ms + {DELIVER_GRACE_MS}
+         AND {now_param} < notify_at_ms + {MAX_LATE_MS}"
+    )
 }
 
 /// Mark exactly one timer row sent (keyed by the full PK, so delivering one
@@ -1670,12 +1693,36 @@ pub fn remove_subscription(
 ///
 /// Returns a `rusqlite::Error` if the underlying SQLite call fails.
 pub fn list_subscriptions(conn: &Connection) -> rusqlite::Result<Vec<Subscription>> {
-    let mut stmt = conn.prepare(
+    read_subscriptions(conn, None)
+}
+
+/// The saved subscription scopes and preferences of a single push endpoint.
+///
+/// # Errors
+///
+/// Returns a `rusqlite::Error` if the underlying SQLite call fails.
+pub fn list_endpoint_subscriptions(
+    conn: &Connection,
+    endpoint: &str,
+) -> rusqlite::Result<Vec<Subscription>> {
+    read_subscriptions(conn, Some(endpoint))
+}
+
+fn read_subscriptions(
+    conn: &Connection,
+    endpoint: Option<&str>,
+) -> rusqlite::Result<Vec<Subscription>> {
+    let filter = if endpoint.is_some() {
+        " WHERE endpoint=?1"
+    } else {
+        ""
+    };
+    let mut stmt = conn.prepare(&format!(
         "SELECT endpoint, p256dh, auth, scope_kind, scope_sport, scope_value,
                 lead_ms, lead_list, tz, hour24
-         FROM subscriptions",
-    )?;
-    let rows = stmt.query_map([], |r| {
+         FROM subscriptions{filter}"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(endpoint), |r| {
         let lead_ms: i64 = r.get(6)?;
         let lead_list: String = r.get(7)?;
         Ok(Subscription {
@@ -3105,17 +3152,26 @@ mod tests {
             rs.push(r);
         }
         let ep = "https://push.example/x";
-        set_match_reminders(&conn, ep, 7, "lol", &rs).unwrap();
+        let replace = |reminders| {
+            set_match_reminders(&conn, ep, 7, "lol", 0, |_| {
+                Ok(MatchReminderSet {
+                    reminders,
+                    ..MatchReminderSet::default()
+                })
+            })
+            .unwrap();
+        };
+        replace(rs.clone());
         assert_eq!(stored_leads(&conn, 7), vec![900_000, 3_600_000, 86_400_000]);
 
         // Re-set with a smaller set → the dropped timers' unsent rows are removed.
-        set_match_reminders(&conn, ep, 7, "lol", &rs[..1]).unwrap();
+        replace(rs[..1].to_vec());
         assert_eq!(stored_leads(&conn, 7), vec![86_400_000]);
 
         // No timer still ahead: the unsent rows go and a sent one stays.
-        set_match_reminders(&conn, ep, 7, "lol", &rs).unwrap();
+        replace(rs);
         mark_reminder_sent(&conn, ep, 7, "lol", 3_600_000).unwrap();
-        set_match_reminders(&conn, ep, 7, "lol", &[]).unwrap();
+        replace(Vec::new());
         assert_eq!(stored_leads(&conn, 7), vec![3_600_000]);
     }
 

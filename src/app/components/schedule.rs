@@ -2081,6 +2081,7 @@ pub(crate) fn versus_row(
 
 #[component]
 pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView {
+    let star_begin_ms = date_only_tft_begin_ms(&m);
     let status_class = m.status.row_class();
     let badge = m.status.badge();
 
@@ -2190,6 +2191,10 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
                 league=m.league.clone()
                 team_a=m.team_a.name.clone()
                 team_b=m.team_b.name.clone()
+                date_only_tft_begin_ms=star_begin_ms
+                date_only_tft_event=star_begin_ms
+                    .filter(|_| !m.series_name.is_empty())
+                    .map(|_| full_event_name(&m.league, &m.series_name))
             />
         }
         .into_any(),
@@ -2429,6 +2434,18 @@ mod tests {
             row_href: None,
             live_detail: String::new(),
         }
+    }
+
+    #[test]
+    fn date_only_tft_star_uses_the_blank_clock() {
+        let mut row = dv(43_200_000, "Thursday, January 1");
+        assert_eq!(date_only_tft_begin_ms(&row), None);
+
+        row.sport = Sport::Tft;
+        assert_eq!(date_only_tft_begin_ms(&row), Some(43_200_000));
+
+        row.clock_label = "12:00 PM".into();
+        assert_eq!(date_only_tft_begin_ms(&row), None);
     }
 
     fn day(key: &str, label: &str, ms: &[(i64, &str)]) -> DayGroup {

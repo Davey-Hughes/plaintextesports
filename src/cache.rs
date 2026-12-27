@@ -4965,11 +4965,12 @@ impl ReminderSeed {
     }
 }
 
+const TFT_START_TIME_TBA: &str = "TFT · Start time TBA";
+
 /// Build a reminder seed for one upcoming match. Centralizes the time/title/
 /// body/url derivation so every reminder (single-match ★ and sport/event
 /// subscription) is produced server-side from the same snapshot data.
 fn reminder_seed(m: &NormalizedMatch, lead_ms: i64, tz: &TimeZone, hour24: bool) -> ReminderSeed {
-    let local = m.begin_at.to_zoned_datetime(tz.clone());
     ReminderSeed {
         match_id: m.id,
         sport: m.sport.slug().to_string(),
@@ -4998,15 +4999,18 @@ fn reminder_seed(m: &NormalizedMatch, lead_ms: i64, tz: &TimeZone, hour24: bool)
                 m.team_b.label
             )
         },
-        // Tag the time with the viewer's zone abbreviation so it's unambiguous
-        // (and obviously the viewer's local time, not the server's), in their
-        // chosen 12h/24h format.
-        body: format!(
-            "{} · {} {}",
-            m.league,
-            time_label(local.time(), hour24),
-            local.strftime("%Z")
-        ),
+        body: if m.sport == Sport::Tft && m.date_only {
+            TFT_START_TIME_TBA.to_string()
+        } else {
+            // Tag the viewer's local start time with their zone abbreviation.
+            let local = m.begin_at.to_zoned_datetime(tz.clone());
+            format!(
+                "{} · {} {}",
+                m.league,
+                time_label(local.time(), hour24),
+                local.strftime("%Z")
+            )
+        },
         // Our own match page — the notification names one match, so the click
         // lands on it (which links onward to the event page and the outbound
         // Liquipedia/official link). NOT `resolved_event_url`: that resolves the
@@ -5029,7 +5033,7 @@ fn reminder_seed(m: &NormalizedMatch, lead_ms: i64, tz: &TimeZone, hour24: bool)
 ///
 /// Pure (no globals/IO) so the matching is unit-testable; `scope_reminder_seeds`
 /// feeds it the live snapshot.
-fn scope_matches(m: &NormalizedMatch, kind: &str, sport: &str, value: &str) -> bool {
+pub(crate) fn scope_matches(m: &NormalizedMatch, kind: &str, sport: &str, value: &str) -> bool {
     let sport_ok = sport.is_empty() || m.sport.slug() == sport;
     match kind {
         "sport" => m.sport.slug() == value,
@@ -5065,36 +5069,36 @@ pub fn scope_reminder_seeds(
         .collect()
 }
 
-/// Reminder seeds for a single upcoming starred match by id — one per lead
-/// offset, or empty if the match is unknown, already started, or canceled. Lets
-/// the server (not the client) decide each notification's time/title/body/url.
-/// `tz_name` is the viewer's IANA zone (empty ⇒ the server default) and `hour24`
-/// their clock format, used to format the body's start time.
-#[must_use]
-pub fn reminder_seeds_for_match(
+/// Find the snapshot match that can still be starred.
+pub(crate) fn upcoming_reminder_match(
     match_id: i64,
     sport: &str,
+    now: Timestamp,
+) -> Option<NormalizedMatch> {
+    let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
+    // Match on (id, sport); an empty sport (older client) falls back to id-only.
+    snap.matches
+        .iter()
+        .find(|m| {
+            m.id == match_id
+                && (sport.is_empty() || m.sport.slug() == sport)
+                && m.status != MatchStatus::Canceled
+                && m.begin_at > now
+        })
+        .cloned()
+}
+
+/// Seeds for one match using the given display preferences.
+pub(crate) fn reminder_seeds_for_match(
+    m: &NormalizedMatch,
     leads: &[i64],
     tz_name: &str,
     hour24: bool,
-) -> Vec<ReminderSeed> {
-    let cfg = config();
-    let tz = resolve_tz(tz_name, &cfg.tz);
-    let now = Timestamp::now();
-    let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
-    // Match on (id, sport); an empty sport (older client) falls back to id-only.
-    let Some(m) = snap.matches.iter().find(|m| {
-        m.id == match_id
-            && (sport.is_empty() || m.sport.slug() == sport)
-            && m.status != MatchStatus::Canceled
-            && m.begin_at > now
-    }) else {
-        return Vec::new();
-    };
+) -> impl Iterator<Item = ReminderSeed> {
+    let tz = resolve_tz(tz_name, &config().tz);
     leads
         .iter()
-        .map(|&lead| reminder_seed(m, lead, &tz, hour24))
-        .collect()
+        .map(move |&lead| reminder_seed(m, lead, &tz, hour24))
 }
 
 // ----- Reschedule reconciliation --------------------------------------------
@@ -5154,8 +5158,9 @@ fn reschedule_to(r: &crate::store::Reminder, seed: &ReminderSeed) -> crate::stor
 ///   is still ahead of its start grace, the group collapses to a single alert and
 ///   every now-passed timer is subsumed; timers still in the future are rewritten
 ///   to fire on their corrected schedule;
-/// - otherwise each timer whose notify time moved by at least
-///   [`RESCHEDULE_EPSILON_MS`] is rewritten in place.
+/// - otherwise rewrite a timer in place if its notify time moved by at least
+///   [`RESCHEDULE_EPSILON_MS`], its URL changed, or its TFT start changed between
+///   TBA and confirmed.
 #[must_use]
 pub fn reschedule_plan(
     reminders: &[crate::store::Reminder],
@@ -5235,22 +5240,32 @@ pub fn reschedule_plan(
                     plan.updates.push(reschedule_to(r, &seed));
                 }
             }
-            // One alert for the whole group — the body carries the new start with
-            // an "earlier than scheduled" tag; lead/notify are irrelevant to a send.
+            // One alert for the whole group. A date-only TFT anchor can cross
+            // a lead window without any confirmed change in start time.
             let rep = unsent[0];
             let seed = seed_for(rep);
             let mut reminder = rep.clone();
             reminder.title.clone_from(&seed.title);
-            reminder.body = format!("{} — earlier than scheduled", seed.body);
+            reminder.body = if m.sport == Sport::Tft && m.date_only {
+                seed.body
+            } else {
+                format!("{} — earlier than scheduled", seed.body)
+            };
             reminder.url.clone_from(&seed.url);
             plan.alerts.push(CollapseAlert { reminder, subsumed });
         } else {
             for r in &unsent {
                 let seed = seed_for(r);
+                // A start can be confirmed at the same noon UTC used as the
+                // date-only anchor. Compare TBA status so timed jitter still
+                // doesn't rewrite the row just because its clock label changed.
+                let tft_wording_changed =
+                    m.sport == Sport::Tft && (r.body == TFT_START_TIME_TBA) != m.date_only;
                 // A different link means `replace_tft_tournament` moved the
                 // reminder to another row, which can start at the same time.
                 if (r.notify_at_ms - seed.notify_at_ms).abs() >= RESCHEDULE_EPSILON_MS
                     || r.url != seed.url
+                    || tft_wording_changed
                 {
                     plan.updates.push(reschedule_to(r, &seed));
                 }
@@ -9927,6 +9942,24 @@ mod tests {
     }
 
     #[test]
+    fn date_only_tft_reminder_keeps_its_timer() {
+        let anchor = "2026-06-25T12:00:00Z".parse::<Timestamp>().unwrap();
+        let mut m = at(anchor, MatchStatus::Upcoming);
+        m.sport = Sport::Tft;
+        m.league = "TFT".into();
+        m.date_only = true;
+        let noon = anchor.as_millisecond();
+        let lead = 15 * MIN_MS;
+
+        for (zone, hour24) in [("America/New_York", false), ("America/Los_Angeles", true)] {
+            let tz = crate::feed::zone(zone).unwrap();
+            let seed = reminder_seed(&m, lead, &tz, hour24);
+            assert_eq!(seed.body, "TFT · Start time TBA");
+            assert_eq!(seed.notify_at_ms, noon - lead);
+        }
+    }
+
+    #[test]
     fn reminder_seed_title_omits_the_separator_for_single_entity_events() {
         // An F1 practice session is single-entity: team_a is the session, team_b
         // is empty. The title must be just the session name — not "Practice 1 vs"
@@ -10042,6 +10075,92 @@ mod tests {
     }
 
     #[test]
+    fn reschedule_tft_wording_at_same_instant() {
+        let anchor = "2026-06-25T12:00:00Z".parse::<Timestamp>().unwrap();
+        let noon = anchor.as_millisecond();
+        let now = noon - 30 * MIN_MS;
+        let mut m = at(anchor, MatchStatus::Upcoming);
+        m.sport = Sport::Tft;
+        m.league = "TFT".into();
+
+        let pending = crate::store::Reminder {
+            sport: "tft".into(),
+            league: "TFT".into(),
+            event: "TFT".into(),
+            tz: "America/New_York".into(),
+            hour24: true,
+            body: "TFT · 08:00 EDT".into(),
+            url: "/match/tft/1".into(),
+            ..rem(15 * MIN_MS, noon - 15 * MIN_MS)
+        };
+        let sent = crate::store::Reminder {
+            lead_ms: HOUR_MS,
+            notify_at_ms: noon - HOUR_MS,
+            body: "TFT · Start time TBA".into(),
+            ..pending.clone()
+        };
+        let conn = crate::store::open(":memory:").unwrap();
+        crate::store::add_reminder(&conn, &pending).unwrap();
+        crate::store::add_reminder(&conn, &sent).unwrap();
+        crate::store::mark_reminder_sent(&conn, &sent.endpoint, sent.match_id, "tft", HOUR_MS)
+            .unwrap();
+
+        for (date_only, body) in [(true, "TFT · Start time TBA"), (false, "TFT · 08:00 EDT")] {
+            m.date_only = date_only;
+            let rows = crate::store::all_reminders(&conn).unwrap();
+            let plan = reschedule_plan(&rows, std::slice::from_ref(&m), now);
+            assert_eq!(plan.updates.len(), 1, "date_only = {date_only}");
+            assert!(plan.alerts.is_empty());
+            let update = &plan.updates[0];
+            assert!(!update.sent);
+            assert_eq!(update.lead_ms, pending.lead_ms);
+            assert_eq!(update.notify_at_ms, pending.notify_at_ms);
+            assert_eq!(update.title, pending.title);
+            assert_eq!(update.url, pending.url);
+            assert_eq!(update.body, body);
+            crate::store::update_reminder_schedule(&conn, update).unwrap();
+
+            let rows = crate::store::all_reminders(&conn).unwrap();
+            let retry = reschedule_plan(&rows, std::slice::from_ref(&m), now);
+            assert!(retry.updates.is_empty(), "date_only = {date_only}");
+            let delivered = rows.iter().find(|r| r.sent).unwrap();
+            assert_eq!(delivered.body, sent.body);
+            assert_eq!(delivered.notify_at_ms, sent.notify_at_ms);
+        }
+    }
+
+    #[test]
+    fn reschedule_tft_date_only_fallback_keeps_tba_in_the_collapse_alert() {
+        let noon = "2026-06-25T12:00:00Z".parse::<Timestamp>().unwrap();
+        let mut m = at(noon, MatchStatus::Upcoming);
+        m.sport = Sport::Tft;
+        m.league = "TFT".into();
+        m.date_only = true;
+
+        let noon_ms = noon.as_millisecond();
+        let pending = crate::store::Reminder {
+            sport: "tft".into(),
+            league: "TFT".into(),
+            body: "TFT · 13:00 UTC".into(),
+            url: "/match/tft/1".into(),
+            ..rem(15 * MIN_MS, noon_ms + 45 * MIN_MS)
+        };
+        let at_start = crate::store::Reminder {
+            lead_ms: 0,
+            notify_at_ms: noon_ms + HOUR_MS,
+            ..pending.clone()
+        };
+        let plan = reschedule_plan(&[pending, at_start], &[m], noon_ms - 10 * MIN_MS);
+        assert_eq!(plan.alerts.len(), 1);
+        assert_eq!(plan.alerts[0].reminder.body, "TFT · Start time TBA");
+        assert_eq!(plan.alerts[0].subsumed.len(), 1);
+        assert_eq!(plan.alerts[0].subsumed[0].lead_ms, 15 * MIN_MS);
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].notify_at_ms, noon_ms);
+        assert_eq!(plan.updates[0].body, "TFT · Start time TBA");
+    }
+
+    #[test]
     fn reschedule_words_each_timer_in_its_own_zone() {
         let zoned = |lead_ms, tz: &str| crate::store::Reminder {
             tz: tz.into(),
@@ -10151,12 +10270,27 @@ mod tests {
     #[test]
     fn reschedule_sub_epsilon_jitter_produces_no_update() {
         let begin = NOW_MS + 30 * MIN_MS;
-        let m = match_at(begin, MatchStatus::Upcoming);
-        // Stored notify is 30s off the recomputed one — below the 1-min epsilon.
-        let r = rem(15 * MIN_MS, begin - 15 * MIN_MS + 30_000);
-        let plan = reschedule_plan(&[r], &[m], NOW_MS);
-        assert!(plan.updates.is_empty(), "sub-minute jitter is ignored");
-        assert!(plan.alerts.is_empty());
+        for (sport, league, old_body) in [
+            (Sport::Cs2, "X", "X · 22:42 UTC"),
+            (Sport::Tft, "TFT", "TFT · 22:42 UTC"),
+        ] {
+            let mut m = match_at(begin, MatchStatus::Upcoming);
+            m.sport = sport;
+            m.league = league.into();
+            // 30s of jitter crossed a display minute without changing TBA status.
+            let r = crate::store::Reminder {
+                sport: sport.slug().into(),
+                league: league.into(),
+                body: old_body.into(),
+                url: crate::types::match_path(sport, m.id),
+                tz: "UTC".into(),
+                hour24: true,
+                ..rem(15 * MIN_MS, begin - 15 * MIN_MS - 30_000)
+            };
+            let plan = reschedule_plan(&[r], &[m], NOW_MS);
+            assert!(plan.updates.is_empty(), "{sport:?}: sub-minute jitter");
+            assert!(plan.alerts.is_empty());
+        }
     }
 
     #[test]

@@ -48,12 +48,17 @@ pub(crate) fn AboutPage() -> impl IntoView {
                     "event, including ones added later."
                 </li>
             </ul>
+            <p>
+                "When a TFT match has a date but no announced start time, reminder timers "
+                "count back from noon UTC that day. You can set a match reminder until its "
+                "last selected timer is due."
+            </p>
             <p class="about-note">
                 "On iOS, add this site to your home screen (Share → \"Add to Home Screen\") "
                 "and open it from there — Safari only delivers notifications reliably to the "
                 "installed app."
             </p>
-            <p class="about-note">"(No stars means reminders aren't enabled on this instance.)"</p>
+            <p class="about-note">"Reminders are available on instances with Web Push enabled."</p>
 
             <h2>"Finding matches"</h2>
             <p>

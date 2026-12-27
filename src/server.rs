@@ -13,13 +13,13 @@
 // to rather than at anything written here.
 #![allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 
-#[cfg(feature = "ssr")]
-use crate::types::Sport;
 use crate::types::{
     EventInfo, F1Result, F1Standings, MatchDetail, MatchResults, MotorResult, MotorStandings,
     PlayerProfile, ReminderReq, ScheduleView, SiteInfo, StreamView, SubscribeReq, TftDayPanel,
     TftLobbyRound, TftPlacement, TftStreamerSection,
 };
+#[cfg(feature = "ssr")]
+use crate::{cache, store, types::Sport};
 use leptos::prelude::*;
 
 /// Homepage schedule. `sport` is "all"/"cs2"/"lol"; `tz` is an IANA name (empty
@@ -646,18 +646,12 @@ pub async fn add_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
         if !cfg.push_enabled() || cfg.db_path.is_empty() {
             return Err(ServerFnError::new("reminders are not available"));
         }
-        let leads = resolve_leads(req.leads, cfg.reminder_lead_ms);
         // Derive each timer's time/title/body/url from the snapshot so a client
         // can't forge a notification (it only supplies its subscription + match
         // id + the lead offsets).
-        let seeds = crate::cache::reminder_seeds_for_match(
-            req.match_id,
-            &req.sport,
-            &leads,
-            &req.tz,
-            req.hour24,
-        );
-        if seeds.is_empty() {
+        let Some(m) =
+            cache::upcoming_reminder_match(req.match_id, &req.sport, jiff::Timestamp::now())
+        else {
             // Nothing to arm — the match isn't in the snapshot or has already
             // started. The client re-arms every starred match on load and ignores
             // the result, so this is a benign no-op, not a failure. Returning Err
@@ -666,21 +660,12 @@ pub async fn add_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
             // keeps the timers `clear_notifications` spared for a star whose
             // match is briefly missing from the snapshot.
             return Ok(());
-        }
-        // Only arm timers whose lead window is still ahead — a timer added after
-        // its notify time passed (e.g. a 1-hour timer on a match starting in 20
-        // minutes) must not fire retroactively the moment it's set.
+        };
         let now = jiff::Timestamp::now().as_millisecond();
-        let reminders: Vec<_> = seeds
-            .into_iter()
-            .filter(|s| s.is_armable(now))
-            .map(|s| s.into_reminder(req.sub.clone()))
-            .collect();
-        let (endpoint, match_id, sport) = (req.sub.endpoint, req.match_id, req.sport);
         tokio::task::spawn_blocking(move || {
-            let conn = crate::store::shared(&cfg.db_path)
-                .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
-            crate::store::set_match_reminders(&conn, &endpoint, match_id, &sport, &reminders)
+            let conn =
+                store::shared(&cfg.db_path).map_err(|e| ServerFnError::new(format!("db: {e}")))?;
+            save_match_reminders(&conn, &m, req, cfg.reminder_lead_ms, now)
                 .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
             Ok::<(), ServerFnError>(())
         })
@@ -693,6 +678,54 @@ pub async fn add_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
         let _ = req;
         Ok(())
     }
+}
+
+#[cfg(feature = "ssr")]
+fn save_match_reminders(
+    conn: &rusqlite::Connection,
+    m: &crate::feed::NormalizedMatch,
+    req: ReminderReq,
+    fallback_ms: i64,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    // A timer whose lead window already opened must not fire retroactively.
+    let leads = resolve_leads(req.leads, fallback_ms);
+    let mut replacement = store::MatchReminderSet {
+        reminders: cache::reminder_seeds_for_match(m, &leads, &req.tz, req.hour24)
+            .filter(|s| s.is_armable(now_ms))
+            .map(|s| s.into_reminder(req.sub.clone()))
+            .collect(),
+        keep_due_leads: Vec::new(),
+    };
+    let date_only_tft = m.sport == Sport::Tft && m.date_only;
+    let sport = if date_only_tft {
+        m.sport.slug()
+    } else {
+        &req.sport
+    };
+    store::set_match_reminders(conn, &req.sub.endpoint, req.match_id, sport, now_ms, |tx| {
+        if date_only_tft {
+            // The next sender tick can be too late to arm a covering timer.
+            // A retry must also keep covered timers that are already due.
+            for s in store::list_endpoint_subscriptions(tx, &req.sub.endpoint)? {
+                if !cache::scope_matches(m, &s.scope_kind, &s.scope_sport, &s.scope_value) {
+                    continue;
+                }
+                replacement.keep_due_leads.extend(&s.lead_list);
+                let sub = crate::types::PushSub {
+                    endpoint: s.endpoint,
+                    p256dh: s.p256dh,
+                    auth: s.auth,
+                };
+                replacement.reminders.extend(
+                    cache::reminder_seeds_for_match(m, &s.lead_list, &s.tz, s.hour24)
+                        .filter(|seed| seed.is_armable(now_ms))
+                        .map(|seed| seed.into_reminder(sub.clone())),
+                );
+            }
+        }
+        Ok(replacement)
+    })
 }
 
 /// Sanitize a client-supplied lead-offset list: keep `0..=1 week`, sort, dedup,
@@ -709,6 +742,215 @@ fn resolve_leads(leads: Vec<i64>, fallback_ms: i64) -> Vec<i64> {
     v.dedup();
     v.truncate(10);
     if v.is_empty() { vec![fallback_ms] } else { v }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod reminder_tests {
+    use super::*;
+    use crate::{
+        feed::{NormalizedMatch, NormalizedTeam},
+        store::Subscription,
+        types::{MatchStatus, PushSub},
+    };
+    use jiff::Timestamp;
+
+    const ENDPOINT: &str = "https://push.example/tft";
+    const MATCH_ID: i64 = 42;
+    const MATCH_LEAD: i64 = 15 * 60_000;
+
+    fn timestamp(value: &str) -> Timestamp {
+        value.parse().unwrap()
+    }
+
+    fn tft_match(date_only: bool) -> NormalizedMatch {
+        let team = |name: &str| NormalizedTeam {
+            name: name.into(),
+            label: name.into(),
+            abbrev: String::new(),
+            score: None,
+        };
+        let mut m = NormalizedMatch::team_sport(
+            MATCH_ID,
+            Sport::Tft,
+            "TFT",
+            timestamp("2026-06-25T12:00:00Z"),
+            MatchStatus::Upcoming,
+            team("Finals"),
+            team(""),
+        );
+        m.date_only = date_only;
+        m
+    }
+
+    fn star_request() -> ReminderReq {
+        ReminderReq {
+            sub: PushSub {
+                endpoint: ENDPOINT.into(),
+                p256dh: "star-key".into(),
+                auth: "star-auth".into(),
+            },
+            match_id: MATCH_ID,
+            sport: "tft".into(),
+            leads: vec![MATCH_LEAD],
+            tz: "UTC".into(),
+            hour24: false,
+        }
+    }
+
+    fn subscription() -> Subscription {
+        Subscription {
+            endpoint: ENDPOINT.into(),
+            p256dh: "subscription-key".into(),
+            auth: "subscription-auth".into(),
+            scope_kind: "league".into(),
+            scope_sport: "tft".into(),
+            scope_value: "TFT".into(),
+            lead_ms: 0,
+            lead_list: vec![0],
+            tz: "America/New_York".into(),
+            hour24: true,
+        }
+    }
+
+    #[test]
+    fn date_only_tft_opt_in_restores_subscription_before_next_tick() {
+        let conn = store::open(":memory:").unwrap();
+        let m = tft_match(true);
+        let request = star_request();
+        let saved = Subscription {
+            lead_list: vec![0, 3_000, 10_000],
+            ..subscription()
+        };
+        for unrelated in [
+            Subscription {
+                scope_value: "Other league".into(),
+                lead_list: vec![2_000],
+                ..subscription()
+            },
+            Subscription {
+                scope_sport: "lol".into(),
+                lead_list: vec![4_000],
+                ..subscription()
+            },
+            Subscription {
+                endpoint: "https://push.example/other".into(),
+                lead_list: vec![5_000],
+                ..subscription()
+            },
+        ] {
+            store::add_subscription(&conn, &unrelated).unwrap();
+        }
+        store::add_subscription(&conn, &saved).unwrap();
+        let sent = crate::cache::reminder_seeds_for_match(&m, &[3_000], "UTC", false)
+            .next()
+            .unwrap()
+            .into_reminder(request.sub.clone());
+        store::add_reminder(&conn, &sent).unwrap();
+        store::mark_reminder_sent(&conn, ENDPOINT, MATCH_ID, "tft", 3_000).unwrap();
+        store::exclude_match(&conn, ENDPOINT, MATCH_ID, "tft").unwrap();
+
+        let restored_at = timestamp("2026-06-25T11:59:50Z").as_millisecond();
+        let tick = timestamp("2026-06-25T12:00:20Z").as_millisecond();
+        // Both the initial restore and a repeat request must leave the
+        // timer ready for the real due query without an expansion in between.
+        for now in [restored_at, restored_at + 1_000] {
+            save_match_reminders(&conn, &m, request.clone(), MATCH_LEAD, now).unwrap();
+            assert!(store::list_exclusions(&conn).unwrap().is_empty());
+            let due = store::due_reminders(&conn, tick).unwrap();
+            assert_eq!(due.len(), 1, "the noon timer must be due on this tick");
+            assert_eq!(due[0].endpoint, ENDPOINT);
+            assert_eq!(due[0].match_id, MATCH_ID);
+            assert_eq!(due[0].lead_ms, 0);
+            assert_eq!(due[0].notify_at_ms, m.begin_at.as_millisecond());
+            assert_eq!(due[0].body, "TFT · Start time TBA");
+            assert_eq!(due[0].p256dh, "subscription-key");
+            assert_eq!(due[0].auth, "subscription-auth");
+        }
+        let prefs: (String, bool) = conn
+            .query_row("SELECT tz, hour24 FROM reminders WHERE sent = 0", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(prefs, ("America/New_York".into(), true));
+        assert_eq!(
+            conn.query_row("SELECT lead_ms FROM reminders WHERE sent = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+            3_000
+        );
+    }
+
+    #[test]
+    fn date_only_tft_retry_keeps_covered_reminder_across_cutoff() {
+        let conn = store::open(":memory:").unwrap();
+        let m = tft_match(true);
+        let saved = Subscription {
+            lead_list: vec![60_000, 120_000],
+            ..subscription()
+        };
+        store::add_subscription(&conn, &saved).unwrap();
+        store::exclude_match(&conn, ENDPOINT, MATCH_ID, "tft").unwrap();
+
+        let restore = timestamp("2026-06-25T11:58:50Z").as_millisecond();
+        let retry = timestamp("2026-06-25T11:59:01Z").as_millisecond();
+        let tick = timestamp("2026-06-25T11:59:20Z").as_millisecond();
+        save_match_reminders(&conn, &m, star_request(), MATCH_LEAD, restore).unwrap();
+        assert!(store::due_reminders(&conn, restore).unwrap().is_empty());
+        assert_eq!(store::due_reminders(&conn, tick).unwrap().len(), 1);
+
+        save_match_reminders(&conn, &m, star_request(), MATCH_LEAD, retry).unwrap();
+        let due = store::due_reminders(&conn, tick).unwrap();
+        assert_eq!(due.len(), 1, "retry removed the already armed timer");
+        assert_eq!(due[0].lead_ms, 60_000);
+        assert_eq!(due[0].body, "TFT · Start time TBA");
+        assert_eq!(due[0].p256dh, "subscription-key");
+    }
+
+    #[test]
+    fn date_only_tft_sportless_requests_use_resolved_match_key() {
+        let conn = store::open(":memory:").unwrap();
+        let m = tft_match(true);
+        let saved = Subscription {
+            lead_list: vec![60_000],
+            ..subscription()
+        };
+        store::add_subscription(&conn, &saved).unwrap();
+        store::exclude_match(&conn, ENDPOINT, MATCH_ID, "tft").unwrap();
+        let request = ReminderReq {
+            sport: String::new(),
+            ..star_request()
+        };
+
+        let restore = timestamp("2026-06-25T11:58:50Z").as_millisecond();
+        let retry = timestamp("2026-06-25T11:59:01Z").as_millisecond();
+        let tick = timestamp("2026-06-25T11:59:20Z").as_millisecond();
+        save_match_reminders(&conn, &m, request.clone(), MATCH_LEAD, restore).unwrap();
+        assert!(store::list_exclusions(&conn).unwrap().is_empty());
+        save_match_reminders(&conn, &m, request.clone(), MATCH_LEAD, retry).unwrap();
+        assert_eq!(store::due_reminders(&conn, tick).unwrap().len(), 1);
+
+        store::remove_subscription(&conn, ENDPOINT, "league", "tft", "TFT").unwrap();
+        save_match_reminders(&conn, &m, request, MATCH_LEAD, retry).unwrap();
+        assert!(store::due_reminders(&conn, tick).unwrap().is_empty());
+    }
+
+    #[test]
+    fn confirmed_tft_opt_in_only_replaces_explicit_match_timers() {
+        let conn = store::open(":memory:").unwrap();
+        let m = tft_match(false);
+        store::add_subscription(&conn, &subscription()).unwrap();
+        store::exclude_match(&conn, ENDPOINT, MATCH_ID, "tft").unwrap();
+
+        let now = timestamp("2026-06-25T11:40:00Z").as_millisecond();
+        save_match_reminders(&conn, &m, star_request(), MATCH_LEAD, now).unwrap();
+
+        assert!(store::list_exclusions(&conn).unwrap().is_empty());
+        let due = store::due_reminders(&conn, m.begin_at.as_millisecond()).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].lead_ms, MATCH_LEAD);
+        assert_eq!(due[0].body, "TFT · 12:00 PM UTC");
+    }
 }
 
 /// Subscribe to a whole sport ("sport"/"cs2"|"lol") or event (`"league"/<name>`).

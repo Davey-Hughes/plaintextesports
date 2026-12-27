@@ -38,8 +38,12 @@ container `-e` flags.
 
 ## Reminders (Web Push)
 
-Star (★) any upcoming match to get a browser notification ~10 minutes before it
+Star (★) an upcoming match to get a browser notification ~10 minutes before it
 starts — delivered even if the site is closed, via a service worker + Web Push.
+For a date-only TFT match, reminder timers count back from noon UTC on that
+date, and a new match reminder can be set until its last selected timer is due.
+Restoring an opted-out date-only TFT match also re-arms any still-upcoming
+timers from subscriptions that cover it.
 When CompeteTFT replaces a TFT row (say, a date-only entry that gains its real
 time), the star, its opt-out and its custom timers move to the new row the next
 time this browser loads the site.
