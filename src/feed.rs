@@ -94,7 +94,9 @@ pub struct NormalizedMatch {
     /// `None` for everything else (and unpersisted — repopulated each poll, like
     /// `mlb_series`). See [`crate::types::MotorResultRef`].
     pub motor_result_ref: Option<crate::types::MotorResultRef>,
-    /// Cutoff for a timed motorsport session's live status, when known. Persisted.
+    /// Persisted motorsport cutoff, when known. For timed sessions, this ends
+    /// the live window. For date-only WRC, WEC and MotoGP rows, this ends the
+    /// round's calendar window and distinguishes refreshed rows from legacy rows.
     pub motor_live_until: Option<Timestamp>,
     /// Traditional sports: where a live game is ("Q2 4:08", "P1 INT", "Bot 4th"),
     /// set by the live fast lane. In-memory only, like `streams` — empty after a
@@ -104,8 +106,9 @@ pub struct NormalizedMatch {
     /// a TFT day with no broadcast time, or a WRC, WEC or MotoGP event stored
     /// without its session times. The anchor is not shown as a start time, and a
     /// reminder on a row with a real time must not be moved onto a row whose start
-    /// is a guess, so the two have to be told apart once stored. For the status
-    /// such a row gets from the clock, see [`date_only_status`].
+    /// is a guess, so the two have to be told apart once stored. Date-only
+    /// motorsport rows use their calendar cutoff and reported status; other
+    /// date-only rows with no reported status use [`date_only_status`].
     pub date_only: bool,
 }
 

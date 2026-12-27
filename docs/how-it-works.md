@@ -62,8 +62,19 @@ instantly. Recent results depend on what the free tier returns.
 
 A TFT row with only a date reads as live only if the source says so, since its start hour
 is unknown. Otherwise it is upcoming until 10:00 UTC the next day, when the date has ended
-at UTC−10, and then finished. A WRC, WEC or MotoGP event with only its dates does read as
-live, from 12:00 UTC on its first day to the end of its last.
+at UTC−10, and then finished.
+
+A WRC, WEC or MotoGP event with only dates keeps a blank clock and reads as LIVE
+only when the source reports it. A subsequent scheduled report clears LIVE.
+At 10:00 UTC the day after the last published date, an upcoming or live round
+reads as finished and releases the next round, even after a missed poll or
+restart. An absent, invalid or earlier end date uses the first date instead.
+An older date-only row without a saved cutoff uses that same single-date fallback
+and reads as unconfirmed unless the source reported a finish or cancellation.
+The series stays eligible for fast timetable polling from 11:00 UTC on the first
+day through the active window, until a finish, cancellation or the cutoff. This
+uses the shared poll loop and daily request cap. WRC prioritizes the current rally's
+timetable even if the source still says it is scheduled.
 
 A timed WRC stage is estimated to end one hour after its start. MotoGP sessions and
 WEC support sessions get two hours, WEC races get eight, and the 24 Hours of Le Mans
@@ -102,5 +113,9 @@ anchor; a stale upcoming row reads as live for up to five hours.
 A match that is still live at local midnight stays on the homepage under the day it
 started. Timed motorsport sessions stay until their cutoff; the usual
 carry-over is up to five hours from the start for inferred live matches, or eight
-hours for a stored live status. A date-only row carries over only with a stored live
-status. A page for a single day or a date range lists a match only on the day it started.
+hours for a stored live status. A date-only motorsport round carries over only
+with a confirmed live status, within eight hours of its noon UTC anchor. An
+unconfirmed round can still hold its place as the current round after local
+midnight even when its row no longer appears on the homepage. A TFT date-only
+row carries over only with a stored live status. A page for a single day or a date
+range lists a match only on the day it started.

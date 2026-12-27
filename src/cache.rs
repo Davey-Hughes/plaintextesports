@@ -2435,8 +2435,8 @@ pub fn spawn_poller() {
                 crate::f1::fetch_schedule(&client, year),
             );
             // Orange Cat Blacktop (WRC + WEC + MotoGP) — polled per series on a
-            // proximity-driven cadence: fast only while a session of THAT series is
-            // live or imminent, medium within ~2 weeks of an event, slow otherwise.
+            // proximity-driven cadence: fast during live/imminent sessions or the
+            // date-only timetable window, medium within ~2 weeks, slow otherwise.
             // The day's budget and the per-series/standings gates are persisted
             // (meta table) so restarts resume the day rather than re-firing.
             // Cadence reads each series' rows from the snapshot (persisted), so it's
@@ -2896,7 +2896,8 @@ fn poll_interval(d: std::time::Duration) -> SignedDuration {
 }
 
 /// Per-series poll cadence derived from a series' currently-known matches: the
-/// fast `live` tier when a session is running or starts within the hour, the
+/// fast `live` tier when a session is running or starts within the hour, or
+/// when a date-only motorsport round is within its timetable polling window; the
 /// medium `near` tier when its next event is within ~2 weeks, else the slow
 /// `idle` tier (off-season / between rounds). Pure, so it's unit-tested; the
 /// poller feeds it the persisted snapshot rows for one series, so it reads right
@@ -2912,26 +2913,24 @@ fn series_cadence<'a>(
 ) -> SignedDuration {
     let mut soonest: Option<SignedDuration> = None;
     for m in matches {
-        // Timed motorsport stays on the fast tier through the start, even when
-        // its last fetch still said upcoming. Keep TFT and date-only cadence.
-        let status = if m.sport == Sport::Motorsport && !m.date_only {
+        let date_only_round = is_ocb_date_only_round(m);
+        let status = if m.sport == Sport::Motorsport && (!m.date_only || date_only_round) {
             effective_status(m, now)
         } else {
             m.status
         };
         match status {
-            MatchStatus::Live => return live,
-            MatchStatus::Upcoming => {
+            MatchStatus::Live if !date_only_round => return live,
+            MatchStatus::Upcoming | MatchStatus::Live => {
                 let until = m.begin_at - now;
-                // A date-only row can be under way without reading as live, so once
-                // its anchor passes it stays on the fast tier as long as a timed TFT
-                // session would.
+                // The motorsport calendar can still gain a timetable after noon.
+                // Effective status ends that window at expiry or a terminal report.
                 let earliest = if m.date_only {
                     -crate::tft::LIVE_WINDOW
                 } else {
                     SignedDuration::ZERO
                 };
-                if until >= earliest && soonest.is_none_or(|s| until < s) {
+                if (date_only_round || until >= earliest) && soonest.is_none_or(|s| until < s) {
                     soonest = Some(until);
                 }
             }
@@ -3711,9 +3710,18 @@ fn short_day_label(local: Date) -> String {
     )
 }
 
+fn is_ocb_date_only_round(m: &NormalizedMatch) -> bool {
+    m.sport == Sport::Motorsport
+        && m.date_only
+        && matches!(m.league.as_str(), "WRC" | "WEC" | "MotoGP")
+}
+
 /// Resolve the effective view status, applying the "started but not marked
 /// finished" live heuristic (the free tier has no real-time feed).
 pub(crate) fn effective_status(m: &NormalizedMatch, now: Timestamp) -> MatchStatus {
+    if is_ocb_date_only_round(m) {
+        return crate::ocblacktop::date_only_status(m, now);
+    }
     match m.status {
         MatchStatus::Upcoming | MatchStatus::Live if let Some(end) = motor_live_end(m) => {
             if now >= end {
@@ -9652,6 +9660,83 @@ mod tests {
     const IDLE: SignedDuration = SignedDuration::from_hours(24);
 
     #[test]
+    fn cadence_date_only_motorsport() {
+        use MatchStatus::{Canceled, Finished, Live, Upcoming};
+
+        let start = "2026-06-30T12:00:00Z".parse().unwrap();
+        let cutoff = "2026-07-03T10:00:00Z".parse().unwrap();
+        for league in ["WRC", "WEC", "MotoGP"] {
+            let mut round = ms(start, Upcoming);
+            round.league = league.into();
+            round.date_only = true;
+            round.motor_live_until = Some(cutoff);
+            for (time, interval) in [
+                ("2026-06-30T10:59:00Z", NEAR),
+                ("2026-06-30T11:00:00Z", LIVE),
+                ("2026-07-01T12:00:00Z", LIVE),
+                ("2026-07-03T09:59:00Z", LIVE),
+                ("2026-07-03T10:00:00Z", IDLE),
+                ("2026-07-03T10:01:00Z", IDLE),
+            ] {
+                assert_eq!(
+                    series_cadence([&round], time.parse().unwrap(), LIVE, NEAR, IDLE),
+                    interval,
+                    "{league} at {time}"
+                );
+            }
+            let active = "2026-07-01T09:59:00Z".parse().unwrap();
+            for (status, interval) in [(Live, LIVE), (Finished, IDLE), (Canceled, IDLE)] {
+                round.status = status;
+                assert_eq!(
+                    series_cadence([&round], active, LIVE, NEAR, IDLE),
+                    interval,
+                    "{league} with {status:?}"
+                );
+            }
+            round.status = Live;
+            assert_eq!(
+                series_cadence(
+                    [&round],
+                    "2026-06-30T10:59:00Z".parse().unwrap(),
+                    LIVE,
+                    NEAR,
+                    IDLE
+                ),
+                NEAR
+            );
+            assert_eq!(series_cadence([&round], cutoff, LIVE, NEAR, IDLE), IDLE);
+
+            round.motor_live_until = None;
+            let legacy_cutoff = "2026-07-01T10:00:00Z".parse().unwrap();
+            assert_eq!(effective_status(&round, active), Upcoming);
+            assert_eq!(series_cadence([&round], active, LIVE, NEAR, IDLE), LIVE);
+            assert_eq!(
+                series_cadence([&round], legacy_cutoff, LIVE, NEAR, IDLE),
+                IDLE
+            );
+        }
+    }
+
+    #[test]
+    fn cadence_date_only_motorsport_respects_the_request_budget() {
+        let mut round = ms(
+            "2026-06-30T12:00:00Z".parse().unwrap(),
+            MatchStatus::Upcoming,
+        );
+        round.date_only = true;
+        round.motor_live_until = Some("2026-07-03T10:00:00Z".parse().unwrap());
+        let rows = [round];
+        let last = "2026-07-01T11:55:00Z".parse().unwrap();
+        let now = "2026-07-01T12:00:00Z".parse().unwrap();
+        let due = |now, remaining| {
+            ocb_schedule_due(&rows, now, Some(last), (LIVE, NEAR, IDLE), remaining, 2)
+        };
+        assert!(due(now, 2));
+        assert!(!due(now, 1));
+        assert!(!due("2026-07-01T11:59:00Z".parse().unwrap(), 2));
+    }
+
+    #[test]
     fn cadence_stays_fast_after_a_cached_motogp_race_starts() {
         let start = "2026-06-30T12:00:00Z".parse::<Timestamp>().unwrap();
         let mut race = ms(start, MatchStatus::Upcoming);
@@ -9869,19 +9954,22 @@ mod tests {
     }
 
     #[test]
-    fn cadence_stays_live_past_a_date_only_rows_anchor() {
-        let now = Timestamp::now();
-        let cadence = |hours_ago, date_only| {
-            let mut m = ms(
-                now - SignedDuration::from_hours(hours_ago),
-                MatchStatus::Upcoming,
+    fn cadence_date_only_tft_keeps_its_existing_window() {
+        let mut day = at(
+            "2026-06-30T12:00:00Z".parse().unwrap(),
+            MatchStatus::Upcoming,
+        );
+        day.sport = Sport::Tft;
+        day.date_only = true;
+        for (time, interval) in [
+            ("2026-06-30T13:00:00Z", LIVE),
+            ("2026-06-30T16:00:00Z", IDLE),
+        ] {
+            assert_eq!(
+                series_cadence([&day], time.parse().unwrap(), LIVE, NEAR, IDLE),
+                interval
             );
-            m.date_only = date_only;
-            series_cadence(&[m], now, LIVE, NEAR, IDLE)
-        };
-        assert_eq!(cadence(1, true), LIVE);
-        assert_eq!(cadence(4, true), IDLE);
-        assert_eq!(cadence(1, false), IDLE);
+        }
     }
 
     #[test]
@@ -11297,6 +11385,134 @@ mod tests {
                     let (home, _) = homepage_rows(&snap, config(), now, "trad", &tz, true);
                     assert_eq!(home.iter().map(|m| m.id).collect::<Vec<_>>(), [2]);
                 }
+            }
+        }
+    }
+
+    fn reload_date_only_motorsport(
+        league: &str,
+        status: MatchStatus,
+        cutoff: Option<Timestamp>,
+    ) -> Snapshot {
+        let start = "2026-06-30T12:00:00Z".parse::<Timestamp>().unwrap();
+        let later = "2026-07-30T12:00:00Z".parse().unwrap();
+        let mut round = motor(1, league, "Current round", start, 0, status);
+        round.date_only = true;
+        round.motor_live_until = cutoff;
+        let mut next = motor(2, league, "Later round", later, 0, MatchStatus::Upcoming);
+        next.date_only = true;
+        next.motor_live_until = Some("2026-07-31T10:00:00Z".parse().unwrap());
+        let mut db = crate::store::open(":memory:").unwrap();
+        crate::store::upsert_and_prune(&mut db, &[round, next], start.as_millisecond(), 0, &[])
+            .unwrap();
+        snapshot_from(crate::store::load_all(&db).unwrap(), start)
+    }
+
+    #[test]
+    fn homepage_date_only_motorsport_releases_the_next_round_at_the_saved_cutoff() {
+        use MatchStatus::{Finished, Live, Upcoming};
+        let tz = crate::feed::zone("Asia/Tokyo").unwrap();
+        let before = "2026-07-03T09:59:00Z".parse().unwrap();
+        let cutoff = "2026-07-03T10:00:00Z".parse().unwrap();
+        for league in ["WRC", "WEC", "MotoGP"] {
+            for status in [Upcoming, Live] {
+                let snap = reload_date_only_motorsport(league, status, Some(cutoff));
+                let round = snap.matches.iter().find(|m| m.id == 1).unwrap();
+                assert_eq!(
+                    effective_status(round, before),
+                    status,
+                    "{league} {status:?}"
+                );
+                let next = next_motorsport_events(&snap, before);
+                assert_eq!(next.iter().map(|m| m.id).collect::<Vec<_>>(), [1]);
+                assert_eq!(
+                    homepage_rows(&snap, config(), before, "trad", &tz, true).0,
+                    []
+                );
+                assert_eq!(
+                    effective_status(round, cutoff),
+                    Finished,
+                    "{league} {status:?}"
+                );
+                let (home, _) = homepage_rows(&snap, config(), cutoff, "trad", &tz, true);
+                assert_eq!(home.iter().map(|m| m.id).collect::<Vec<_>>(), [2]);
+                assert_eq!(home[0].status, Upcoming);
+                assert_eq!(home[0].clock_label, "");
+            }
+        }
+    }
+
+    #[test]
+    fn homepage_date_only_motorsport_carries_only_confirmed_live_within_eight_hours() {
+        use MatchStatus::{Live, Upcoming};
+        let tz = crate::feed::zone("Asia/Tokyo").unwrap();
+        let after_midnight = "2026-06-30T15:30:00Z".parse().unwrap();
+        let past_carry = "2026-06-30T20:01:00Z".parse().unwrap();
+        let cutoff = "2026-07-03T10:00:00Z".parse().unwrap();
+        for league in ["WRC", "WEC", "MotoGP"] {
+            for (status, deadline, expected) in [
+                (Upcoming, Some(cutoff), &[][..]),
+                (Live, Some(cutoff), &[1][..]),
+                (Live, None, &[][..]),
+            ] {
+                let snap = reload_date_only_motorsport(league, status, deadline);
+                let home = homepage_render(&snap, config(), after_midnight, "trad", &tz, true);
+                assert_eq!(home.today_key, "2026-07-01");
+                let carried: Vec<_> = home
+                    .days
+                    .iter()
+                    .flat_map(|d| {
+                        d.leagues.iter().flat_map(move |lg| {
+                            lg.matches.iter().map(move |m| (d.day_key.as_str(), m))
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    carried.iter().map(|(_, m)| m.id).collect::<Vec<_>>(),
+                    expected,
+                    "{league} {status:?} {deadline:?}"
+                );
+                for (day, row) in carried {
+                    assert_eq!(day, "2026-06-30");
+                    assert_eq!(row.status, Live);
+                    assert_eq!(row.clock_label, "");
+                }
+                assert_eq!(
+                    homepage_rows(&snap, config(), past_carry, "trad", &tz, true).0,
+                    []
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn homepage_date_only_motorsport_uses_a_single_day_for_legacy_rows_and_keeps_terminal_reports()
+    {
+        use MatchStatus::{Canceled, Finished, Live, Upcoming};
+        let tz = crate::feed::zone("Asia/Tokyo").unwrap();
+        let before = "2026-07-01T09:59:00Z".parse().unwrap();
+        let cutoff = "2026-07-01T10:00:00Z".parse().unwrap();
+        for league in ["WRC", "WEC", "MotoGP"] {
+            for (stored, prior, after) in [
+                (Live, Upcoming, Finished),
+                (Upcoming, Upcoming, Finished),
+                (Finished, Finished, Finished),
+                (Canceled, Canceled, Canceled),
+            ] {
+                let snap = reload_date_only_motorsport(league, stored, None);
+                let round = snap.matches.iter().find(|m| m.id == 1).unwrap();
+                assert_eq!(
+                    effective_status(round, before),
+                    prior,
+                    "{league} {stored:?}"
+                );
+                assert_eq!(
+                    effective_status(round, cutoff),
+                    after,
+                    "{league} {stored:?}"
+                );
+                let (home, _) = homepage_rows(&snap, config(), cutoff, "trad", &tz, true);
+                assert_eq!(home.iter().map(|m| m.id).collect::<Vec<_>>(), [2]);
             }
         }
     }

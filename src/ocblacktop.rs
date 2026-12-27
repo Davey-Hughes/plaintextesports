@@ -70,17 +70,20 @@ fn reported_status(api: &str) -> Option<MatchStatus> {
     })
 }
 
-/// Date-only events keep their existing inclusive calendar window.
-fn status_of(api: &str, begin: Timestamp, end: Timestamp, now: Timestamp) -> MatchStatus {
-    reported_status(api).unwrap_or_else(|| {
-        if now > end {
-            MatchStatus::Finished
-        } else if now >= begin {
-            MatchStatus::Live
-        } else {
-            MatchStatus::Upcoming
-        }
-    })
+/// Calendar inference for choosing which WRC timetable to fetch.
+fn rally_request_status(
+    api: &str,
+    begin: Timestamp,
+    cutoff: Timestamp,
+    now: Timestamp,
+) -> MatchStatus {
+    match reported_status(api) {
+        Some(status @ (MatchStatus::Finished | MatchStatus::Canceled)) => status,
+        _ if now >= cutoff => MatchStatus::Finished,
+        Some(MatchStatus::Live) => MatchStatus::Live,
+        _ if now >= begin => MatchStatus::Live,
+        _ => MatchStatus::Upcoming,
+    }
 }
 
 fn timed_end(begin: Timestamp, league: &str, race: bool, event: &str) -> Option<Timestamp> {
@@ -164,6 +167,41 @@ fn set_timed_status(
             MatchStatus::Upcoming
         }
     });
+}
+
+fn set_date_only_status(m: &mut NormalizedMatch, report: &str, date_end: &str, now: Timestamp) {
+    m.date_only = true;
+    m.motor_live_until = Some(calendar_cutoff(m.begin_at, date_end));
+    m.status = reported_status(report).unwrap_or(MatchStatus::Upcoming);
+    m.status = date_only_status(m, now);
+}
+
+fn calendar_cutoff(begin: Timestamp, date_end: &str) -> Timestamp {
+    let last_noon = parse_date(date_end)
+        .map(|day| day + SignedDuration::from_hours(12))
+        .map_or(begin, |end| end.max(begin));
+    date_only_cutoff(last_noon)
+}
+
+fn date_only_cutoff(noon: Timestamp) -> Timestamp {
+    noon.checked_add(crate::feed::DATE_ONLY_ENDS_AFTER)
+        .unwrap_or(Timestamp::MAX)
+}
+
+/// Resolve a date-only motorsport row the same way when mapped or reloaded.
+/// Legacy flags without a cutoff cannot distinguish reported from inferred live.
+pub(crate) fn date_only_status(m: &NormalizedMatch, now: Timestamp) -> MatchStatus {
+    match m.status {
+        MatchStatus::Finished | MatchStatus::Canceled => m.status,
+        _ if now
+            >= m.motor_live_until
+                .unwrap_or_else(|| date_only_cutoff(m.begin_at)) =>
+        {
+            MatchStatus::Finished
+        }
+        MatchStatus::Live if m.motor_live_until.is_some() => MatchStatus::Live,
+        _ => MatchStatus::Upcoming,
+    }
 }
 
 fn parse_date(d: &str) -> Option<Timestamp> {
@@ -325,7 +363,7 @@ struct Rally {
     name: String,
     #[serde(rename = "dateStart", default)]
     date_start: String,
-    #[serde(rename = "dateEnd", default)]
+    #[serde(rename = "dateEnd", default, deserialize_with = "de_null_default")]
     date_end: String,
     #[serde(default)]
     status: String,
@@ -339,9 +377,6 @@ fn rally_to_match(r: &Rally, now: Timestamp) -> Option<NormalizedMatch> {
     // date — midnight UTC would slip onto the previous day for anyone west of UTC.
     // The view layer shows no clock for it (there's no real start time).
     let begin = parse_date(&r.date_start)? + SignedDuration::from_hours(12);
-    // A rally runs to the end of dateEnd; default the window to the start day.
-    let end = parse_date(&r.date_end).unwrap_or(begin) + SignedDuration::from_hours(24);
-    let status = status_of(&r.status, begin, end, now);
     let mut m = motorsport_match(
         WRC_ID_BASE + stable_hash(&r.id),
         "WRC",
@@ -349,10 +384,10 @@ fn rally_to_match(r: &Rally, now: Timestamp) -> Option<NormalizedMatch> {
         &r.name,
         utc_date(begin).year(),
         begin,
-        status,
+        MatchStatus::Upcoming,
         &r.location,
     );
-    m.date_only = true;
+    set_date_only_status(&mut m, &r.status, &r.date_end, now);
     // The rally row links to the event's overall classification (empty session).
     m.motor_result_ref = Some(crate::types::MotorResultRef {
         series: "WRC".to_string(),
@@ -447,7 +482,8 @@ fn rally_stage_matches(r: &Rally, detail: &RallyDetail, now: Timestamp) -> Vec<N
 }
 
 /// The rally whose stage timetable to fetch this cycle, in priority order: the
-/// live one; else a just-finished one (within a few days of ending) so its final
+/// current one, including a scheduled rally in its calendar window; else a
+/// just-finished one (within a few days of ending) so its final
 /// per-stage results are captured and then kept after the rally — see
 /// `crate::cache::reconcile_wrc`; else the soonest upcoming whose start is
 /// within the window the detailed schedule is typically published (~2 weeks out).
@@ -466,8 +502,8 @@ fn active_rally(rallies: &[Rally], now: Timestamp) -> Option<&Rally> {
         else {
             continue;
         };
-        let end = parse_date(&r.date_end).unwrap_or(begin) + SignedDuration::from_hours(24);
-        match status_of(&r.status, begin, end, now) {
+        let end = calendar_cutoff(begin, &r.date_end);
+        match rally_request_status(&r.status, begin, end, now) {
             MatchStatus::Live => return Some(r),
             MatchStatus::Finished
                 if now - end <= recent_window && recent.is_none_or(|(_, e)| end > e) =>
@@ -544,7 +580,7 @@ struct Event {
     name: String,
     #[serde(rename = "dateStart", default)]
     date_start: String,
-    #[serde(rename = "dateEnd", default)]
+    #[serde(rename = "dateEnd", default, deserialize_with = "de_null_default")]
     date_end: String,
     #[serde(default)]
     status: String,
@@ -661,11 +697,13 @@ fn sessions_to_matches(
         })
         .collect();
     let race_id = session_match_id(id_base, &e.id, None);
-    if !out.iter().any(|m| m.id == race_id)
-        && let Some(race) = previous.iter().find(|m| {
-            m.id == race_id && m.league == league && !m.date_only && !is_legacy_race_placeholder(m)
-        })
-    {
+    if out.iter().any(|m| m.id == race_id) {
+        return out;
+    }
+    let saved = previous
+        .iter()
+        .find(|m| m.id == race_id && m.league == league);
+    if let Some(race) = saved.filter(|m| !m.date_only && !is_legacy_race_placeholder(m)) {
         // The race row is keyed by event, so an untimed race report still
         // applies to the saved start. Without a fresh start, only terminal
         // reports can change the saved status.
@@ -684,17 +722,17 @@ fn sessions_to_matches(
             race.status = status;
         }
         out.push(race);
-    }
-    if out.is_empty() {
+    } else {
+        let placeholder = saved.filter(|m| m.date_only);
         // No schedule yet: a date-only placeholder anchored at noon UTC (so the
         // viewer's day is right) for the race to come. The view shows no clock and
         // no venue toggle until the real times land.
-        if let Some(day) = parse_date(&e.date_start) {
-            let begin = day + SignedDuration::from_hours(12);
-            let end = parse_date(&e.date_end).map_or(begin + SignedDuration::from_hours(30), |d| {
-                d + SignedDuration::from_hours(24)
-            });
-            let status = status_of(&e.status, begin, end, now);
+        // A partial timetable still needs to refresh an existing placeholder.
+        if (out.is_empty() || placeholder.is_some())
+            && let Some(begin) = parse_date(&e.date_start)
+                .map(|day| day + SignedDuration::from_hours(12))
+                .or_else(|| placeholder.map(|m| m.begin_at))
+        {
             let mut m = motorsport_match(
                 race_id,
                 league,
@@ -702,10 +740,10 @@ fn sessions_to_matches(
                 &e.name,
                 utc_date(begin).year(),
                 begin,
-                status,
+                MatchStatus::Upcoming,
                 &e.location,
             );
-            m.date_only = true;
+            set_date_only_status(&mut m, &e.status, &e.date_end, now);
             out.push(m);
         }
     }
@@ -1289,6 +1327,189 @@ mod tests {
         .unwrap()
     }
 
+    fn date_only_round(league: &str, report: &str, date_end: &str, now: &str) -> NormalizedMatch {
+        let now = now.parse().unwrap();
+        if league == "WRC" {
+            let rally = serde_json::from_value(serde_json::json!({
+                "id": "round", "name": "Example round", "dateStart": "2026-06-30",
+                "dateEnd": date_end, "status": report,
+            }))
+            .unwrap();
+            return rally_to_match(&rally, now).unwrap();
+        }
+        let mut e = unpublished_round();
+        e.date_end = date_end.into();
+        e.status = report.into();
+        let base = if league == "WEC" {
+            WEC_ID_BASE
+        } else {
+            MOTOGP_ID_BASE
+        };
+        let mut rows = sessions_to_matches(&e, league, base, None, now, LIVE_CONFIRMATION, &[]);
+        assert_eq!(rows.len(), 1);
+        rows.pop().unwrap()
+    }
+
+    #[test]
+    fn date_only_round_status_requires_a_live_report_across_noon() {
+        use MatchStatus::{Live, Upcoming};
+        for league in ["WRC", "WEC", "MotoGP"] {
+            let mut conn = crate::store::open(":memory:").unwrap();
+            for (now, report, expected) in [
+                ("2026-06-30T11:59:00Z", "scheduled", Upcoming),
+                ("2026-06-30T12:01:00Z", "scheduled", Upcoming),
+                ("2026-06-30T12:01:00Z", "in-progress", Live),
+                ("2026-06-30T12:01:00Z", "scheduled", Upcoming),
+            ] {
+                let row = date_only_round(league, report, "2026-07-02", now);
+                assert_eq!(row.status, expected, "{league} {now} {report}");
+                assert!(row.date_only, "{league}");
+                assert_eq!(row.begin_at, "2026-06-30T12:00:00Z".parse().unwrap());
+                let at: Timestamp = now.parse().unwrap();
+                crate::store::upsert_and_prune(&mut conn, &[row], at.as_millisecond(), 0, &[])
+                    .unwrap();
+                let saved = crate::store::load_all(&conn).unwrap();
+                assert_eq!(saved.len(), 1);
+                assert_eq!(
+                    crate::cache::effective_status(&saved[0], at),
+                    expected,
+                    "{league} {now} {report} after reload"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn date_only_round_status_expires_at_the_end_of_the_calendar_window() {
+        use MatchStatus::{Canceled, Finished, Live, Upcoming};
+        for league in ["WRC", "WEC", "MotoGP"] {
+            for (report, status) in [("scheduled", Upcoming), ("live", Live)] {
+                let current = date_only_round(league, report, "2026-07-02", "2026-07-03T09:59:00Z");
+                assert_eq!(current.status, status, "{league} {report}");
+                assert_eq!(
+                    current.motor_live_until,
+                    Some("2026-07-03T10:00:00Z".parse().unwrap()),
+                    "{league} {report}"
+                );
+                let expired = date_only_round(league, report, "2026-07-02", "2026-07-03T10:00:00Z");
+                assert_eq!(expired.status, Finished, "{league} {report}");
+            }
+            for (now, report, status) in [
+                ("2026-06-30T11:59:00Z", "completed", Finished),
+                ("2026-06-30T11:59:00Z", "postponed", Canceled),
+                ("2026-07-03T10:00:00Z", "completed", Finished),
+                ("2026-07-03T10:00:00Z", "postponed", Canceled),
+            ] {
+                let row = date_only_round(league, report, "2026-07-02", now);
+                assert_eq!(row.status, status, "{league} {now} {report}");
+            }
+        }
+    }
+
+    #[test]
+    fn date_only_round_status_uses_the_first_day_for_an_unusable_end() {
+        for league in ["WRC", "WEC", "MotoGP"] {
+            for end in ["", "not a date", "2026-06-29"] {
+                let current = date_only_round(league, "live", end, "2026-07-01T09:59:00Z");
+                let expired = date_only_round(league, "live", end, "2026-07-01T10:00:00Z");
+                assert_eq!(current.status, MatchStatus::Live, "{league} {end:?}");
+                assert_eq!(expired.status, MatchStatus::Finished, "{league} {end:?}");
+                assert_eq!(
+                    current.motor_live_until,
+                    Some("2026-07-01T10:00:00Z".parse().unwrap()),
+                    "{league} {end:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn date_only_round_status_refreshes_a_saved_placeholder_with_only_support_times() {
+        let now = "2026-06-30T12:01:00Z".parse::<Timestamp>().unwrap();
+        for (league, base) in SESSION_SERIES {
+            let rows = |event: &Event, previous: &[NormalizedMatch]| {
+                sessions_to_matches(event, league, base, None, now, LIVE_CONFIRMATION, previous)
+            };
+            let mut e = unpublished_round();
+            e.status = "live".into();
+            let first = rows(&e, &[]);
+            assert_eq!(first[0].status, MatchStatus::Live, "{league}");
+
+            e.status = "scheduled".into();
+            e.date_end = "2026-07-02".into();
+            e.schedule = serde_json::from_value(serde_json::json!([
+                {"type": "practice", "name": "FP1", "startTime": "2026-06-30T11:00:00Z"},
+                {"type": "race", "status": "live"},
+            ]))
+            .unwrap();
+            assert_eq!(rows(&e, &[]).len(), 1, "{league}: no prior placeholder");
+            let partial = rows(&e, &first);
+            assert_eq!(partial.len(), 2, "{league}: missing refreshed placeholder");
+            let round = partial.iter().find(|m| m.id == first[0].id).unwrap();
+            assert!(round.date_only, "{league}");
+            assert_eq!(round.status, MatchStatus::Upcoming, "{league}");
+            assert_eq!(
+                round.motor_live_until,
+                Some("2026-07-03T10:00:00Z".parse().unwrap())
+            );
+
+            e.schedule[1].start_time = Some("2026-06-30T12:00:00Z".into());
+            let timed = rows(&e, &partial);
+            assert_eq!(timed.len(), 2, "{league}");
+            let race = timed.iter().find(|m| m.id == round.id).unwrap();
+            assert!(!race.date_only, "{league}");
+            assert_eq!(race.begin_at, round.begin_at, "{league}");
+            assert_eq!(race.status, MatchStatus::Live, "{league}");
+            let end = if league == "WEC" {
+                "2026-06-30T20:00:00Z"
+            } else {
+                "2026-06-30T14:00:00Z"
+            };
+            assert_eq!(
+                race.motor_live_until,
+                Some(end.parse().unwrap()),
+                "{league}"
+            );
+
+            e.schedule.pop();
+            let restored = rows(&e, &timed);
+            assert_eq!(restored.len(), 2, "{league}");
+            let saved_race = restored.iter().find(|m| m.id == race.id).unwrap();
+            assert!(!saved_race.date_only, "{league}");
+            assert_eq!(
+                saved_race.motor_live_until, race.motor_live_until,
+                "{league}"
+            );
+        }
+    }
+
+    #[test]
+    fn date_only_round_status_uses_the_saved_anchor_when_a_partial_timetable_omits_the_date() {
+        let now = "2026-06-30T12:01:00Z".parse::<Timestamp>().unwrap();
+        for (league, base) in SESSION_SERIES {
+            let rows = |event: &Event, previous: &[NormalizedMatch]| {
+                sessions_to_matches(event, league, base, None, now, LIVE_CONFIRMATION, previous)
+            };
+            let mut e = unpublished_round();
+            e.status = "live".into();
+            let first = rows(&e, &[]);
+            e.status = "scheduled".into();
+            e.date_start.clear();
+            e.date_end.clear();
+            e.schedule = serde_json::from_value(serde_json::json!([
+                {"type": "practice", "name": "FP1", "startTime": "2026-06-30T11:00:00Z"},
+            ]))
+            .unwrap();
+            let updated = rows(&e, &first);
+            let round = updated
+                .iter()
+                .find(|m| m.id == first[0].id)
+                .expect("partial timetable should refresh the saved placeholder");
+            assert_eq!(round.status, MatchStatus::Upcoming, "{league}");
+            assert_eq!(round.begin_at, first[0].begin_at, "{league}");
+        }
+    }
+
     #[test]
     fn legacy_ocb_placeholder_has_no_timed_expiry() {
         let e = unpublished_round();
@@ -1331,6 +1552,7 @@ mod tests {
 
             // Before #44, this placeholder was written without the date-only flag.
             initial[0].date_only = false;
+            initial[0].motor_live_until = None;
             let mut conn = crate::store::open(":memory:").unwrap();
             crate::store::upsert_and_prune(&mut conn, &initial, morning.as_millisecond(), 0, &[])
                 .unwrap();
@@ -1340,10 +1562,14 @@ mod tests {
             let refreshed = rows(evening, &saved);
             assert_eq!(refreshed.len(), 1, "{league}");
             assert!(refreshed[0].date_only, "{league}");
-            assert_eq!(refreshed[0].status, MatchStatus::Live, "{league}");
+            assert_eq!(refreshed[0].status, MatchStatus::Upcoming, "{league}");
             assert_eq!(refreshed[0].id, saved[0].id, "{league}");
             assert_eq!(refreshed[0].begin_at, saved[0].begin_at, "{league}");
-            assert_eq!(refreshed[0].motor_live_until, None, "{league}");
+            assert_eq!(
+                refreshed[0].motor_live_until,
+                Some("2026-07-01T10:00:00Z".parse().unwrap()),
+                "{league}"
+            );
         }
     }
 
@@ -1676,7 +1902,10 @@ mod tests {
         // no venue tz (there's no session time to localise).
         assert_eq!(mc.begin_at.to_string(), "2026-01-22T12:00:00Z");
         assert!(mc.date_only);
-        assert_eq!(mc.motor_live_until, None);
+        assert_eq!(
+            mc.motor_live_until,
+            Some("2026-01-26T10:00:00Z".parse().unwrap())
+        );
         assert_eq!(mc.venue_tz, None);
         assert_eq!(mc.status, MatchStatus::Upcoming);
         assert_eq!(mc.team_a_logo, "https://flagcdn.com/mc.svg");
@@ -1797,6 +2026,139 @@ mod tests {
         // soonest upcoming, so no request is wasted re-fetching the old rally.
         let later = "2026-07-05T00:00:00Z".parse::<Timestamp>().unwrap();
         assert_eq!(active_rally(&resp.data, later).unwrap().id, "soon");
+    }
+
+    #[test]
+    fn active_rally_prefers_a_current_scheduled_rally_over_recent_results() {
+        let resp: RalliesResp = serde_json::from_str(
+            r#"{"data":[
+              {"id":"justdone","name":"A","dateStart":"2026-06-25","dateEnd":"2026-06-28",
+               "status":"completed","location":{"country":{"twoCode":"GR"}}},
+              {"id":"current","name":"B","dateStart":"2026-06-30","dateEnd":"2026-07-02",
+               "status":"scheduled","location":{"country":{"twoCode":"EE"}}}
+            ]}"#,
+        )
+        .unwrap();
+        let now = "2026-07-01T12:00:00Z".parse().unwrap();
+        let current = active_rally(&resp.data, now).unwrap();
+        assert_eq!(current.id, "current");
+        assert_eq!(
+            rally_to_match(current, now).unwrap().status,
+            MatchStatus::Upcoming
+        );
+    }
+
+    #[test]
+    fn active_rally_releases_current_priority_at_the_calendar_cutoff() {
+        for (end, before, cutoff) in [
+            (
+                Some("2026-07-02"),
+                "2026-07-03T09:59:59Z",
+                "2026-07-03T10:00:00Z",
+            ),
+            (None, "2026-07-01T09:59:59Z", "2026-07-01T10:00:00Z"),
+            (
+                Some("2026-06-29"),
+                "2026-07-01T09:59:59Z",
+                "2026-07-01T10:00:00Z",
+            ),
+        ] {
+            for report in ["live", "scheduled"] {
+                let mut old = serde_json::json!({
+                    "id": "old", "name": "Older rally", "dateStart": "2026-06-30",
+                    "status": report,
+                });
+                if let Some(end) = end {
+                    old["dateEnd"] = serde_json::json!(end);
+                }
+                let mut resp: RalliesResp = serde_json::from_value(serde_json::json!({"data": [
+                    old,
+                    {"id": "current", "name": "Current rally", "dateStart": "2026-06-30",
+                     "dateEnd": "2026-07-04", "status": "scheduled"},
+                    {"id": "next", "name": "Next rally", "dateStart": "2026-07-09",
+                     "status": "scheduled"},
+                ]}))
+                .unwrap();
+                let before = before.parse().unwrap();
+                let cutoff = cutoff.parse().unwrap();
+                assert_eq!(
+                    active_rally(&resp.data, before).unwrap().id,
+                    "old",
+                    "{report} with end {end:?} before cutoff"
+                );
+                assert_eq!(
+                    active_rally(&resp.data, cutoff).unwrap().id,
+                    "current",
+                    "{report} with end {end:?} at cutoff"
+                );
+                resp.data.remove(1);
+                assert_eq!(
+                    active_rally(&resp.data, cutoff).unwrap().id,
+                    "old",
+                    "expired {report} retains recent-result priority over a future rally"
+                );
+                let later = "2026-07-07T10:00:00Z".parse().unwrap();
+                assert_eq!(active_rally(&resp.data, later).unwrap().id, "next");
+            }
+        }
+    }
+
+    #[test]
+    fn wrc_calendar_accepts_null_end_dates() {
+        let resp: RalliesResp = serde_json::from_str(
+            r#"{"data":[
+              {"id":"first","name":"First rally","dateStart":"2026-06-30","dateEnd":null},
+              {"id":"next","name":"Next rally","dateStart":"2026-07-30","dateEnd":"2026-08-02"}
+            ]}"#,
+        )
+        .expect("null dateEnd should not reject the rallies list");
+        let now = "2026-06-30T11:59:00Z".parse().unwrap();
+        let rows: Vec<_> = resp
+            .data
+            .iter()
+            .map(|r| rally_to_match(r, now).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].motor_live_until,
+            Some("2026-07-01T10:00:00Z".parse().unwrap())
+        );
+        assert_eq!(
+            rows[1].motor_live_until,
+            Some("2026-08-03T10:00:00Z".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn session_calendar_accepts_null_end_dates() {
+        let resp: EventsResp = serde_json::from_str(
+            r#"{"data":[
+              {"id":"first","name":"First round","dateStart":"2026-06-30","dateEnd":null},
+              {"id":"next","name":"Next round","dateStart":"2026-07-30","dateEnd":"2026-08-02"}
+            ]}"#,
+        )
+        .expect("null dateEnd should not reject the events list");
+        let now = "2026-06-30T11:59:00Z".parse().unwrap();
+        for (league, base) in SESSION_SERIES {
+            let rows: Vec<_> = resp
+                .data
+                .iter()
+                .flat_map(|e| {
+                    sessions_to_matches(e, league, base, None, now, LIVE_CONFIRMATION, &[])
+                })
+                .collect();
+            assert_eq!(rows.len(), 2, "{league}");
+            assert_eq!(
+                rows[0].motor_live_until,
+                Some("2026-07-01T10:00:00Z".parse().unwrap()),
+                "{league}"
+            );
+            assert_eq!(
+                rows[1].motor_live_until,
+                Some("2026-08-03T10:00:00Z".parse().unwrap()),
+                "{league}"
+            );
+        }
     }
 
     #[test]

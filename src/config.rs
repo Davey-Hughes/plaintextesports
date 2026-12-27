@@ -280,8 +280,9 @@ pub struct Config {
     /// Extra force-exclude slugs per title (lowercased), merged with the built-in
     /// denylist. Empty unless `[tier_deny]` sets it.
     pub tier_deny: HashMap<String, Vec<String>>,
-    /// Calendar poll interval for a series with a session live or starting within
-    /// the hour (fast tier; only the in-window series uses it).
+    /// Fast calendar poll interval for the series: timed sessions live or within
+    /// an hour of starting, plus the date-only timetable window from one hour
+    /// before the noon UTC anchor to the calendar cutoff.
     pub ocblacktop_live_poll: Duration,
     /// Calendar poll interval for a series with an event within ~2 weeks (medium).
     pub ocblacktop_near_poll: Duration,
@@ -291,8 +292,8 @@ pub struct Config {
     /// Standings poll interval — a daily floor; a just-finished round also
     /// refreshes them sooner (they only change post-round).
     pub ocblacktop_standings_poll: Duration,
-    /// Hard per-UTC-day cap on Orange Cat Blacktop requests (a backstop under the
-    /// free tier's 250/day; the poll intervals normally keep usage well below it).
+    /// Hard per-UTC-day cap on Orange Cat Blacktop requests. Skip a poll if
+    /// it cannot fit in the remaining budget.
     pub ocblacktop_daily_cap: u64,
     /// Timezone for formatting times and grouping by day.
     pub tz: TimeZone,
@@ -580,18 +581,11 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         // Per-series, proximity-driven cadence sized for the free tier's 250
-        // req/day across WRC + WEC + MotoGP. Each series is polled only as fast as
-        // its nearest event warrants: off-season at the slow `idle` tier (a
-        // ~2-day tick just to catch schedule changes), ramping to `near` within
-        // ~2 weeks of an event, and `live` only while a session of THAT series is
-        // running or imminent. So a quiet day costs a handful of requests and even
-        // a race day stays well under the cap — versus a flat hourly poll of all
-        // three, which burned ~120-144/day around the clock. Standings change only
-        // post-round, so they sit on a multi-day floor and refresh right after a
-        // round via the edge-trigger. The idle + standings cadences were lengthened
-        // (24h → 48h / 72h) once results + standings became DB-persisted — a
-        // restart now reloads them from the cache rather than re-polling, so the
-        // periodic floor only needs to catch genuine between-poll changes.
+        // req/day across WRC + WEC + MotoGP. Poll each series at `idle` between
+        // rounds, `near` within ~2 weeks, and `live` during a live or imminent
+        // session or the date-only timetable window. Polls that cannot fit in the
+        // shared daily budget wait for the next UTC day. Standings sit on a
+        // multi-day floor and can refresh sooner after a round.
         let ocblacktop_live_poll = Duration::from_secs(secs("OCBLACKTOP_LIVE_POLL_SECS", 300, 60));
         let ocblacktop_near_poll =
             Duration::from_secs(secs("OCBLACKTOP_NEAR_POLL_SECS", 10800, 300));
