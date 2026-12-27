@@ -1105,10 +1105,11 @@ pub(crate) fn StarredRow(m: MatchView) -> impl IntoView {
     }
 }
 
-/// Re-arm a batch of entries server-side under a single push handshake:
-/// optionally clear everything first (import "override"), then (re)subscribe each
-/// scope, (re)arm each starred match, and re-apply each opt-out — all with the
-/// caller's already-resolved lead lists. Backs global-timer edits and import.
+/// Sync a batch of entries server-side under a single push handshake via
+/// [`arm_entries`]: sends one atomic [`crate::server::replace_notifications`]
+/// reconcile when `clear_first` is `true` (replacing the stored set) or applies
+/// incremental updates otherwise, using the caller's already-resolved lead
+/// lists. Backs global-timer edits and backup imports.
 #[cfg(feature = "hydrate")]
 pub(crate) fn sync_entries(
     clear_first: bool,
@@ -1137,15 +1138,12 @@ pub(crate) fn sync_entries(
     });
 }
 
-/// Arm exactly `subs`/`stars`/`excludes` for an already-resolved push
-/// subscription, optionally clearing this endpoint's server state first (a clean
-/// replace). Shared by the user-action sync (which prompts + subscribes) and the
-/// on-load reconcile (which uses the existing subscription only). Runs inside a
-/// caller's `spawn_local`. `clear_notifications` keeps already-sent reminders, so
-/// a replace never re-fires a delivered one, and it keeps the unsent ones on
-/// `stars`: `add_reminder` replaces a star's timers while its match is in the
-/// snapshot and arms nothing while it isn't, so a match briefly missing from it
-/// keeps them.
+/// Arm `subs`/`stars`/`excludes` for an already-resolved push subscription.
+/// When `clear_first` is `true` (on-load reconcile, clock-format change, and
+/// override import), sends one atomic [`crate::server::replace_notifications`]
+/// request so pending and due timers stay intact while unwanted ones are
+/// dropped; otherwise applies incremental updates. Runs inside a caller's
+/// `spawn_local`.
 #[cfg(feature = "hydrate")]
 pub(crate) async fn arm_entries(
     push: crate::types::PushSub,
@@ -1157,11 +1155,33 @@ pub(crate) async fn arm_entries(
     hour24: bool,
 ) {
     if clear_first {
-        let keep = stars
-            .iter()
-            .map(|(id, sport, _)| (*id, sport.clone()))
-            .collect();
-        let _ = crate::server::clear_notifications(push.endpoint.clone(), keep).await;
+        let req = crate::types::ReplaceNotificationsReq {
+            sub: push,
+            subs: subs
+                .into_iter()
+                .map(
+                    |(kind, sport, value, leads)| crate::types::ReplaceScopeReq {
+                        kind,
+                        sport,
+                        value,
+                        leads: join_lead_list(&leads),
+                    },
+                )
+                .collect(),
+            stars: stars
+                .into_iter()
+                .map(|(match_id, sport, leads)| crate::types::ReplaceStarReq {
+                    match_id,
+                    sport,
+                    leads: join_lead_list(&leads),
+                })
+                .collect(),
+            excludes,
+            tz,
+            hour24,
+        };
+        let _ = crate::server::replace_notifications(req).await;
+        return;
     }
     for (kind, sport, value, leads) in subs {
         let _ = crate::server::add_subscription(crate::types::SubscribeReq {
@@ -1417,7 +1437,8 @@ pub(crate) fn sync_match_reminder(
     });
 }
 
-/// Clear every subscription + pending reminder for this browser's push endpoint.
+/// Clear every subscription, opt-out, and pending reminder for this browser's
+/// push endpoint.
 #[cfg(feature = "hydrate")]
 pub(crate) fn clear_all_notifications(vapid: Option<String>) {
     let Some(vapid) = vapid else { return };
@@ -1426,7 +1447,7 @@ pub(crate) fn clear_all_notifications(vapid: Option<String>) {
             return;
         };
         if let Some(endpoint) = reflect_str(&sub, "endpoint") {
-            let _ = crate::server::clear_notifications(endpoint, Vec::new()).await;
+            let _ = crate::server::clear_notifications(endpoint).await;
         }
     });
 }

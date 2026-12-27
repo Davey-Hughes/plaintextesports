@@ -21,7 +21,7 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ToSpan};
 use once_cell::sync::Lazy;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError, RwLock};
 
 #[doc(hidden)]
@@ -5190,6 +5190,129 @@ pub(crate) fn reminder_seeds_for_match(
         .map(move |&lead| reminder_seed(m, lead, &tz, hour24))
 }
 
+/// Snapshot-derived inputs for [`crate::store::replace_endpoint`]: canonicalized
+/// star rules plus deduplicated still-ahead reminders ready to upsert.
+pub(crate) struct ReplacePlan {
+    pub stars: Vec<(i64, String, Vec<i64>)>,
+    pub armable: Vec<crate::store::Reminder>,
+}
+
+/// Derive the canonicalized star rules and armable reminders for an endpoint
+/// reconcile against `matches` at `now`.
+///
+/// Pure over `matches` and `now` so tests don't touch `SNAPSHOT`. Sportless
+/// stars adopt the matching row's sport slug when present in `matches`; canceled,
+/// already-started (`begin_at <= now`), and excluded matches emit no armable
+/// rows. Stars run before subscriptions so an explicit star's preferences win
+/// when both cover the same `(match_id, sport, lead_ms)`.
+pub(crate) fn build_replace_plan(
+    matches: &[NormalizedMatch],
+    sub: &crate::types::PushSub,
+    subs: &[crate::store::Subscription],
+    stars: &[(i64, String, Vec<i64>)],
+    excludes: &HashSet<(i64, String)>,
+    (tz_name, hour24): (&str, bool),
+    now: Timestamp,
+) -> ReplacePlan {
+    let cfg = config();
+    let star_tz = resolve_tz(tz_name, &cfg.tz);
+    let now_ms = now.as_millisecond();
+
+    let canonical_stars: Vec<(i64, String, Vec<i64>)> = stars
+        .iter()
+        .map(|(match_id, sport, leads)| {
+            let resolved_sport = if sport.is_empty() {
+                matches
+                    .iter()
+                    .find(|m| {
+                        m.id == *match_id && m.status != MatchStatus::Canceled && m.begin_at > now
+                    })
+                    .or_else(|| matches.iter().find(|m| m.id == *match_id))
+                    .map_or_else(String::new, |m| m.sport.slug().to_string())
+            } else {
+                sport.clone()
+            };
+            (*match_id, resolved_sport, leads.clone())
+        })
+        .collect();
+
+    let excluded_pairs: HashSet<(i64, &str)> =
+        excludes.iter().map(|(id, sp)| (*id, sp.as_str())).collect();
+    let upcoming: Vec<&NormalizedMatch> = matches
+        .iter()
+        .filter(|m| {
+            m.status != MatchStatus::Canceled
+                && m.begin_at > now
+                && !excluded_pairs.contains(&(m.id, m.sport.slug()))
+        })
+        .collect();
+
+    let mut seen: HashSet<(i64, String, i64)> = HashSet::new();
+    let mut armable = Vec::new();
+
+    for (match_id, sport, leads) in &canonical_stars {
+        let Some(&m) = upcoming
+            .iter()
+            .find(|m| m.id == *match_id && (sport.is_empty() || m.sport.slug() == sport))
+        else {
+            continue;
+        };
+        for &lead_ms in leads {
+            let seed = reminder_seed(m, lead_ms, &star_tz, hour24);
+            if seed.is_armable(now_ms)
+                && seen.insert((seed.match_id, seed.sport.clone(), seed.lead_ms))
+            {
+                armable.push(seed.into_reminder(sub.clone()));
+            }
+        }
+    }
+
+    for s in subs {
+        let sub_tz = resolve_tz(&s.tz, &cfg.tz);
+        for &m in &upcoming {
+            if !scope_matches(m, &s.scope_kind, &s.scope_sport, &s.scope_value) {
+                continue;
+            }
+            for &lead_ms in &s.lead_list {
+                let seed = reminder_seed(m, lead_ms, &sub_tz, s.hour24);
+                if seed.is_armable(now_ms)
+                    && seen.insert((seed.match_id, seed.sport.clone(), seed.lead_ms))
+                {
+                    armable.push(seed.into_reminder(sub.clone()));
+                }
+            }
+        }
+    }
+
+    ReplacePlan {
+        stars: canonical_stars,
+        armable,
+    }
+}
+
+/// Build a [`ReplacePlan`] from one read of `SNAPSHOT` so the caller drops the
+/// snapshot lock before touching SQLite.
+pub(crate) fn replace_plan_from_snapshot(
+    sub: &crate::types::PushSub,
+    subs: &[crate::store::Subscription],
+    stars: &[(i64, String, Vec<i64>)],
+    excludes: &HashSet<(i64, String)>,
+    tz_name: &str,
+    hour24: bool,
+    now: Timestamp,
+) -> ReplacePlan {
+    let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
+    build_replace_plan(
+        &snap.matches,
+        sub,
+        subs,
+        stars,
+        excludes,
+        (tz_name, hour24),
+        now,
+    )
+}
+
 // ----- Reschedule reconciliation --------------------------------------------
 
 /// Ignore a notify-time shift smaller than this (a minute) — start times can
@@ -10355,6 +10478,99 @@ mod tests {
             !far.is_armable(now),
             "the 1-day timer's window already opened"
         );
+    }
+
+    #[test]
+    fn replace_notifications_plan_canonicalizes_sportless_stars_skips_excluded_and_prefers_stars() {
+        let now: Timestamp = "2026-06-25T12:00:00Z".parse().unwrap();
+        let begin: Timestamp = "2026-06-25T12:30:00Z".parse().unwrap();
+
+        let mut cs2 = at(begin, MatchStatus::Upcoming);
+        cs2.id = 10;
+        cs2.sport = Sport::Cs2;
+        cs2.league = "IEM".into();
+
+        let mut excluded_lol = at(begin, MatchStatus::Upcoming);
+        excluded_lol.id = 11;
+        excluded_lol.sport = Sport::Lol;
+        excluded_lol.league = "LCK".into();
+
+        let mut canceled = at(begin, MatchStatus::Canceled);
+        canceled.id = 12;
+        canceled.sport = Sport::Lol;
+        canceled.league = "LCK".into();
+
+        let mut started = at(now, MatchStatus::Live);
+        started.id = 13;
+        started.sport = Sport::Lol;
+        started.league = "LCK".into();
+
+        let sub = crate::types::PushSub {
+            endpoint: "https://push.example/ep".into(),
+            p256dh: "p".into(),
+            auth: "a".into(),
+        };
+        let subs = vec![
+            crate::store::Subscription {
+                endpoint: sub.endpoint.clone(),
+                p256dh: sub.p256dh.clone(),
+                auth: sub.auth.clone(),
+                scope_kind: "sport".into(),
+                scope_sport: String::new(),
+                scope_value: "cs2".into(),
+                lead_ms: 5 * MIN_MS,
+                lead_list: vec![5 * MIN_MS, 15 * MIN_MS, 2 * HOUR_MS],
+                tz: "UTC".into(),
+                hour24: false,
+            },
+            crate::store::Subscription {
+                endpoint: sub.endpoint.clone(),
+                p256dh: sub.p256dh.clone(),
+                auth: sub.auth.clone(),
+                scope_kind: "league".into(),
+                scope_sport: "lol".into(),
+                scope_value: "LCK".into(),
+                lead_ms: 15 * MIN_MS,
+                lead_list: vec![15 * MIN_MS],
+                tz: "UTC".into(),
+                hour24: false,
+            },
+        ];
+        let stars = vec![
+            (10, String::new(), vec![15 * MIN_MS, 2 * HOUR_MS]),
+            (11, "lol".into(), vec![15 * MIN_MS]),
+            (999, String::new(), vec![15 * MIN_MS]),
+        ];
+        let excludes: HashSet<(i64, String)> = [(11, "lol".into())].into_iter().collect();
+
+        let plan = build_replace_plan(
+            &[cs2, excluded_lol, canceled, started],
+            &sub,
+            &subs,
+            &stars,
+            &excludes,
+            ("America/New_York", true),
+            now,
+        );
+
+        assert_eq!(
+            plan.stars,
+            vec![
+                (10, "cs2".into(), vec![15 * MIN_MS, 2 * HOUR_MS]),
+                (11, "lol".into(), vec![15 * MIN_MS]),
+                (999, String::new(), vec![15 * MIN_MS]),
+            ]
+        );
+        assert_eq!(plan.armable.len(), 2);
+        assert_eq!(plan.armable[0].match_id, 10);
+        assert_eq!(plan.armable[0].sport, "cs2");
+        assert_eq!(plan.armable[0].lead_ms, 15 * MIN_MS);
+        assert_eq!(plan.armable[0].tz, "America/New_York");
+        assert!(plan.armable[0].hour24);
+        assert_eq!(plan.armable[1].match_id, 10);
+        assert_eq!(plan.armable[1].lead_ms, 5 * MIN_MS);
+        assert_eq!(plan.armable[1].tz, "UTC");
+        assert!(!plan.armable[1].hour24);
     }
 
     // ----- reschedule_plan ----------------------------------------------------

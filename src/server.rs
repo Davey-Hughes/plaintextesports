@@ -15,8 +15,8 @@
 
 use crate::types::{
     EventInfo, F1Result, F1Standings, MatchDetail, MatchResults, MotorResult, MotorStandings,
-    PlayerProfile, ReminderReq, ScheduleView, SiteInfo, StreamView, SubscribeReq, TftDayPanel,
-    TftLobbyRound, TftPlacement, TftStreamerSection,
+    PlayerProfile, ReminderReq, ReplaceNotificationsReq, ScheduleView, SiteInfo, StreamView,
+    SubscribeReq, TftDayPanel, TftLobbyRound, TftPlacement, TftStreamerSection,
 };
 #[cfg(feature = "ssr")]
 use crate::{cache, store, types::Sport};
@@ -656,9 +656,9 @@ pub async fn add_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
             // started. The client re-arms every starred match on load and ignores
             // the result, so this is a benign no-op, not a failure. Returning Err
             // here surfaced a spurious 500 in the browser console for any starred
-            // match that had since begun. Returning before the replace also
-            // keeps the timers `clear_notifications` spared for a star whose
-            // match is briefly missing from the snapshot.
+            // match that had since begun. Returning before `set_match_reminders`
+            // also leaves stored timers untouched when a starred match is briefly
+            // missing from the snapshot.
             return Ok(());
         };
         let now = jiff::Timestamp::now().as_millisecond();
@@ -690,28 +690,38 @@ fn save_match_reminders(
 ) -> rusqlite::Result<()> {
     // A timer whose lead window already opened must not fire retroactively.
     let leads = resolve_leads(req.leads, fallback_ms);
-    let mut replacement = store::MatchReminderSet {
-        reminders: cache::reminder_seeds_for_match(m, &leads, &req.tz, req.hour24)
+    let mut armable_star_leads = Vec::new();
+    let reminders: Vec<store::Reminder> =
+        cache::reminder_seeds_for_match(m, &leads, &req.tz, req.hour24)
             .filter(|s| s.is_armable(now_ms))
-            .map(|s| s.into_reminder(req.sub.clone()))
-            .collect(),
-        keep_due_leads: Vec::new(),
+            .map(|s| {
+                armable_star_leads.push(s.lead_ms);
+                s.into_reminder(req.sub.clone())
+            })
+            .collect();
+    let mut replacement = store::MatchReminderSet {
+        reminders,
+        keep_due_leads: leads,
+        keep_armed_leads: Vec::new(),
     };
     let date_only_tft = m.sport == Sport::Tft && m.date_only;
-    let sport = if date_only_tft {
-        m.sport.slug()
-    } else {
-        &req.sport
-    };
+    let sport = m.sport.slug();
     store::set_match_reminders(conn, &req.sub.endpoint, req.match_id, sport, now_ms, |tx| {
-        if date_only_tft {
-            // The next sender tick can be too late to arm a covering timer.
-            // A retry must also keep covered timers that are already due.
-            for s in store::list_endpoint_subscriptions(tx, &req.sub.endpoint)? {
-                if !cache::scope_matches(m, &s.scope_kind, &s.scope_sport, &s.scope_value) {
-                    continue;
-                }
-                replacement.keep_due_leads.extend(&s.lead_list);
+        for s in store::list_endpoint_subscriptions(tx, &req.sub.endpoint)? {
+            if !cache::scope_matches(m, &s.scope_kind, &s.scope_sport, &s.scope_value) {
+                continue;
+            }
+            replacement.keep_due_leads.extend(&s.lead_list);
+            // Keep already-armed covering timers unless an armable star lead
+            // replaces that offset with fresh display preferences.
+            replacement.keep_armed_leads.extend(
+                s.lead_list
+                    .iter()
+                    .copied()
+                    .filter(|lead| !armable_star_leads.contains(lead)),
+            );
+            if date_only_tft {
+                // The next sender tick can be too late to arm a covering timer.
                 let sub = crate::types::PushSub {
                     endpoint: s.endpoint,
                     p256dh: s.p256dh,
@@ -724,6 +734,10 @@ fn save_match_reminders(
                 );
             }
         }
+        replacement.keep_due_leads.sort_unstable();
+        replacement.keep_due_leads.dedup();
+        replacement.keep_armed_leads.sort_unstable();
+        replacement.keep_armed_leads.dedup();
         Ok(replacement)
     })
 }
@@ -742,6 +756,112 @@ fn resolve_leads(leads: Vec<i64>, fallback_ms: i64) -> Vec<i64> {
     v.dedup();
     v.truncate(10);
     if v.is_empty() { vec![fallback_ms] } else { v }
+}
+
+#[cfg(feature = "ssr")]
+fn parse_replace_leads(leads: &str, fallback_ms: i64) -> Vec<i64> {
+    let parsed = leads
+        .split(',')
+        .filter_map(|part| part.trim().parse::<i64>().ok())
+        .collect();
+    resolve_leads(parsed, fallback_ms)
+}
+
+#[cfg(feature = "ssr")]
+struct PreparedReplace {
+    sub: crate::types::PushSub,
+    subs: Vec<store::Subscription>,
+    stars: Vec<(i64, String, Vec<i64>)>,
+    excludes: Vec<(i64, String)>,
+    exclude_set: std::collections::HashSet<(i64, String)>,
+    tz: String,
+    hour24: bool,
+}
+
+#[cfg(feature = "ssr")]
+fn prepare_replace_notifications(
+    mut req: ReplaceNotificationsReq,
+    fallback_ms: i64,
+) -> Result<PreparedReplace, ServerFnError> {
+    if req.sub.endpoint.trim().is_empty() {
+        return Err(ServerFnError::new("missing push endpoint"));
+    }
+    req.subs.truncate(1_000);
+    req.stars.truncate(1_000);
+    req.excludes.truncate(1_000);
+
+    let subs = req
+        .subs
+        .into_iter()
+        .map(|s| {
+            let lead_list = parse_replace_leads(&s.leads, fallback_ms);
+            store::Subscription {
+                endpoint: req.sub.endpoint.clone(),
+                p256dh: req.sub.p256dh.clone(),
+                auth: req.sub.auth.clone(),
+                scope_kind: s.kind,
+                scope_sport: s.sport,
+                scope_value: s.value,
+                lead_ms: lead_list.first().copied().unwrap_or(fallback_ms),
+                lead_list,
+                tz: req.tz.clone(),
+                hour24: req.hour24,
+            }
+        })
+        .collect();
+    let stars = req
+        .stars
+        .into_iter()
+        .map(|star| {
+            (
+                star.match_id,
+                star.sport,
+                parse_replace_leads(&star.leads, fallback_ms),
+            )
+        })
+        .collect();
+    let exclude_set = req.excludes.iter().cloned().collect();
+
+    Ok(PreparedReplace {
+        sub: req.sub,
+        subs,
+        stars,
+        excludes: req.excludes,
+        exclude_set,
+        tz: req.tz,
+        hour24: req.hour24,
+    })
+}
+
+#[cfg(all(test, feature = "ssr"))]
+fn save_replaced_notifications(
+    conn: &rusqlite::Connection,
+    matches: &[crate::feed::NormalizedMatch],
+    req: ReplaceNotificationsReq,
+    fallback_ms: i64,
+    now: jiff::Timestamp,
+) -> Result<(), ServerFnError> {
+    let prepared = prepare_replace_notifications(req, fallback_ms)?;
+    let plan = cache::build_replace_plan(
+        matches,
+        &prepared.sub,
+        &prepared.subs,
+        &prepared.stars,
+        &prepared.exclude_set,
+        (&prepared.tz, prepared.hour24),
+        now,
+    );
+    store::replace_endpoint(
+        conn,
+        &store::EndpointReplacement {
+            sub: &prepared.sub,
+            subs: &prepared.subs,
+            stars: &plan.stars,
+            excludes: &prepared.excludes,
+            armable: &plan.armable,
+        },
+    )
+    .map_err(|e| ServerFnError::new(format!("db: {e}")))
 }
 
 #[cfg(all(test, feature = "ssr"))]
@@ -951,6 +1071,580 @@ mod reminder_tests {
         assert_eq!(due[0].lead_ms, MATCH_LEAD);
         assert_eq!(due[0].body, "TFT · 12:00 PM UTC");
     }
+
+    fn lol_match() -> NormalizedMatch {
+        let team = |name: &str| NormalizedTeam {
+            name: name.into(),
+            label: name.into(),
+            abbrev: String::new(),
+            score: None,
+        };
+        NormalizedMatch::team_sport(
+            MATCH_ID,
+            Sport::Lol,
+            "LCK",
+            timestamp("2026-06-25T12:15:00Z"),
+            MatchStatus::Upcoming,
+            team("T1"),
+            team("Gen.G"),
+        )
+    }
+
+    #[test]
+    fn explicit_star_retry_keeps_own_due_timer_across_sports() {
+        let conn = store::open(":memory:").unwrap();
+        let m = lol_match();
+        let request = ReminderReq {
+            sport: "lol".into(),
+            leads: vec![15 * 60_000, 5 * 60_000],
+            tz: "UTC".into(),
+            hour24: false,
+            ..star_request()
+        };
+        let sent = crate::cache::reminder_seeds_for_match(&m, &[60 * 60_000], "UTC", false)
+            .next()
+            .unwrap()
+            .into_reminder(request.sub.clone());
+        store::add_reminder(&conn, &sent).unwrap();
+        store::mark_reminder_sent(&conn, ENDPOINT, MATCH_ID, "lol", 60 * 60_000).unwrap();
+
+        let armed_at = timestamp("2026-06-25T11:50:00Z").as_millisecond();
+        save_match_reminders(&conn, &m, request.clone(), MATCH_LEAD, armed_at).unwrap();
+
+        let retry_at = timestamp("2026-06-25T12:00:05Z").as_millisecond();
+        save_match_reminders(&conn, &m, request.clone(), MATCH_LEAD, retry_at).unwrap();
+        let sportless_24h = ReminderReq {
+            sport: String::new(),
+            hour24: true,
+            ..request
+        };
+        save_match_reminders(&conn, &m, sportless_24h, MATCH_LEAD, retry_at).unwrap();
+
+        let due = store::due_reminders(&conn, timestamp("2026-06-25T12:00:20Z").as_millisecond())
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].lead_ms, 15 * 60_000);
+        assert_eq!(due[0].sport, "lol");
+
+        let ahead: (bool, String, bool) = conn
+            .query_row(
+                "SELECT hour24, body, sent FROM reminders
+                 WHERE endpoint = ?1 AND match_id = ?2 AND sport = 'lol' AND lead_ms = ?3",
+                rusqlite::params![ENDPOINT, MATCH_ID, 5 * 60_000],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(ahead, (true, "LCK · 12:15 UTC".into(), false));
+
+        let sent_leads: Vec<i64> = conn
+            .prepare("SELECT lead_ms FROM reminders WHERE sent = 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(sent_leads, vec![60 * 60_000]);
+    }
+
+    #[test]
+    fn starred_match_keeps_already_armed_covering_subscription_timers() {
+        let conn = store::open(":memory:").unwrap();
+        let m = lol_match();
+        let saved = Subscription {
+            scope_kind: "league".into(),
+            scope_sport: "lol".into(),
+            scope_value: "LCK".into(),
+            lead_ms: 10 * 60_000,
+            lead_list: vec![15 * 60_000, 10 * 60_000],
+            ..subscription()
+        };
+        store::add_subscription(&conn, &saved).unwrap();
+        let sub_push = PushSub {
+            endpoint: saved.endpoint.clone(),
+            p256dh: saved.p256dh.clone(),
+            auth: saved.auth.clone(),
+        };
+        for seed in
+            crate::cache::reminder_seeds_for_match(&m, &saved.lead_list, &saved.tz, saved.hour24)
+        {
+            store::add_reminder_if_absent(&conn, &seed.into_reminder(sub_push.clone())).unwrap();
+        }
+
+        let request = ReminderReq {
+            sport: "lol".into(),
+            leads: vec![5 * 60_000],
+            ..star_request()
+        };
+        let before_noon = timestamp("2026-06-25T11:59:55Z").as_millisecond();
+        let after_noon = timestamp("2026-06-25T12:00:05Z").as_millisecond();
+        save_match_reminders(&conn, &m, request.clone(), MATCH_LEAD, before_noon).unwrap();
+        save_match_reminders(&conn, &m, request.clone(), MATCH_LEAD, after_noon).unwrap();
+
+        let due_1200: Vec<i64> =
+            store::due_reminders(&conn, timestamp("2026-06-25T12:00:20Z").as_millisecond())
+                .unwrap()
+                .into_iter()
+                .map(|r| r.lead_ms)
+                .collect();
+        assert_eq!(due_1200, vec![15 * 60_000]);
+
+        let tick_1205 = timestamp("2026-06-25T12:05:20Z").as_millisecond();
+        let due_1205: Vec<i64> = store::due_reminders(&conn, tick_1205)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.lead_ms)
+            .collect();
+        assert_eq!(due_1205, vec![15 * 60_000, 10 * 60_000]);
+
+        let stored_unsent: Vec<i64> = conn
+            .prepare("SELECT lead_ms FROM reminders WHERE sent = 0 ORDER BY lead_ms")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(stored_unsent, vec![5 * 60_000, 10 * 60_000, 15 * 60_000]);
+
+        store::remove_subscription(&conn, ENDPOINT, "league", "lol", "LCK").unwrap();
+        save_match_reminders(&conn, &m, request, MATCH_LEAD, tick_1205).unwrap();
+        assert!(store::due_reminders(&conn, tick_1205).unwrap().is_empty());
+
+        let remaining: Vec<i64> =
+            store::due_reminders(&conn, timestamp("2026-06-25T12:10:20Z").as_millisecond())
+                .unwrap()
+                .into_iter()
+                .map(|r| r.lead_ms)
+                .collect();
+        assert_eq!(remaining, vec![5 * 60_000]);
+    }
+
+    fn sport_match(
+        id: i64,
+        sport: Sport,
+        league: &str,
+        begin_at: &str,
+        team_a: &str,
+        team_b: &str,
+    ) -> NormalizedMatch {
+        let team = |name: &str| NormalizedTeam {
+            name: name.into(),
+            label: name.into(),
+            abbrev: String::new(),
+            score: None,
+        };
+        NormalizedMatch::team_sport(
+            id,
+            sport,
+            league,
+            timestamp(begin_at),
+            MatchStatus::Upcoming,
+            team(team_a),
+            team(team_b),
+        )
+    }
+
+    fn push_sub(endpoint: &str, tag: &str) -> PushSub {
+        PushSub {
+            endpoint: endpoint.into(),
+            p256dh: format!("{tag}-p256dh"),
+            auth: format!("{tag}-auth"),
+        }
+    }
+
+    fn scope_req(
+        kind: &str,
+        sport: &str,
+        value: &str,
+        leads: &str,
+    ) -> crate::types::ReplaceScopeReq {
+        crate::types::ReplaceScopeReq {
+            kind: kind.into(),
+            sport: sport.into(),
+            value: value.into(),
+            leads: leads.into(),
+        }
+    }
+
+    fn star_req(match_id: i64, sport: &str, leads: &str) -> crate::types::ReplaceStarReq {
+        crate::types::ReplaceStarReq {
+            match_id,
+            sport: sport.into(),
+            leads: leads.into(),
+        }
+    }
+
+    #[test]
+    fn reload_keeps_due_and_soon_due_subscription_timers_across_sports() {
+        let conn = store::open(":memory:").unwrap();
+        let matches = [
+            sport_match(
+                101,
+                Sport::Lol,
+                "LCK",
+                "2026-06-25T12:15:00Z",
+                "T1",
+                "Gen.G",
+            ),
+            sport_match(102, Sport::Cs2, "IEM", "2026-06-25T12:15:00Z", "G2", "NAVI"),
+            sport_match(
+                103,
+                Sport::Nba,
+                "NBA",
+                "2026-06-25T12:00:00Z",
+                "Celtics",
+                "Knicks",
+            ),
+            sport_match(
+                104,
+                Sport::Mlb,
+                "MLB",
+                "2026-06-25T12:30:00Z",
+                "Dodgers",
+                "Yankees",
+            ),
+        ];
+
+        // Initial arm at 11:50:00Z for ENDPOINT: LCK 15m (due at 12:00:00Z) and
+        // NBA 0m (due at 12:00:00Z tip-off).
+        let initial_req = crate::types::ReplaceNotificationsReq {
+            sub: push_sub(ENDPOINT, "v1"),
+            subs: vec![
+                scope_req("league", "lol", "LCK", "900000"),
+                scope_req("sport", "", "nba", "0"),
+            ],
+            tz: "UTC".into(),
+            ..Default::default()
+        };
+        save_replaced_notifications(
+            &conn,
+            &matches,
+            initial_req,
+            MATCH_LEAD,
+            timestamp("2026-06-25T11:50:00Z"),
+        )
+        .unwrap();
+
+        // CS2 subscriber reloads at 11:59:55Z (5s before 12:00:00Z notify) with
+        // both 1h (already past) and 15m (5s ahead); no expand_subscriptions runs
+        // before the 12:00:20Z sender tick.
+        let cs2_req = crate::types::ReplaceNotificationsReq {
+            sub: push_sub("https://push.example/cs2", "cs2"),
+            subs: vec![scope_req("sport", "", "cs2", "3600000,900000")],
+            tz: "UTC".into(),
+            hour24: true,
+            ..Default::default()
+        };
+        save_replaced_notifications(
+            &conn,
+            &matches,
+            cs2_req,
+            MATCH_LEAD,
+            timestamp("2026-06-25T11:59:55Z"),
+        )
+        .unwrap();
+
+        // ENDPOINT reloads at 12:00:05Z (LCK 15m already due; NBA 0m is 5s past
+        // tip-off inside DELIVER_GRACE_MS) with rotated push keys and a newly
+        // added MLB subscription carrying an unarmed past 1h lead + future 15m lead.
+        let reload_req = crate::types::ReplaceNotificationsReq {
+            sub: push_sub(ENDPOINT, "v2"),
+            subs: vec![
+                scope_req("league", "lol", "LCK", "900000"),
+                scope_req("sport", "", "nba", "0"),
+                scope_req("sport", "", "mlb", "3600000,900000"),
+            ],
+            tz: "UTC".into(),
+            ..Default::default()
+        };
+        save_replaced_notifications(
+            &conn,
+            &matches,
+            reload_req,
+            MATCH_LEAD,
+            timestamp("2026-06-25T12:00:05Z"),
+        )
+        .unwrap();
+
+        let mut due =
+            store::due_reminders(&conn, timestamp("2026-06-25T12:00:20Z").as_millisecond())
+                .unwrap();
+        due.sort_by_key(|r| r.match_id);
+        assert_eq!(
+            due.iter()
+                .map(|r| (r.match_id, r.sport.as_str(), r.lead_ms, r.p256dh.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (101, "lol", 900_000, "v2-p256dh"),
+                (102, "cs2", 900_000, "cs2-p256dh"),
+                (103, "nba", 0, "v2-p256dh"),
+            ]
+        );
+
+        // Neither CS2's nor MLB's unarmed past 1h lead was retroactively armed.
+        let all = store::all_reminders(&conn).unwrap();
+        assert!(
+            !all.iter().any(|r| r.lead_ms == 3_600_000),
+            "unarmed past 1h lead must not arm retroactively"
+        );
+    }
+
+    #[test]
+    fn reload_drops_due_timers_for_removed_scope_removed_lead_and_exclusion() {
+        let conn = store::open(":memory:").unwrap();
+        let matches = [
+            sport_match(201, Sport::Cs2, "IEM", "2026-06-25T12:15:00Z", "G2", "NAVI"),
+            sport_match(
+                202,
+                Sport::Lol,
+                "LCK",
+                "2026-06-25T12:15:00Z",
+                "T1",
+                "Gen.G",
+            ),
+            sport_match(203, Sport::Lol, "LCK", "2026-06-25T12:15:00Z", "DK", "KT"),
+            sport_match(
+                204,
+                Sport::Nhl,
+                "NHL",
+                "2026-06-25T12:15:00Z",
+                "Bruins",
+                "Rangers",
+            ),
+        ];
+
+        let armed_at = timestamp("2026-06-25T11:30:00Z");
+        save_replaced_notifications(
+            &conn,
+            &matches,
+            crate::types::ReplaceNotificationsReq {
+                sub: push_sub(ENDPOINT, "ep"),
+                subs: vec![
+                    scope_req("sport", "", "cs2", "900000"),
+                    scope_req("league", "lol", "LCK", "1800000,900000"),
+                ],
+                stars: vec![star_req(204, "nhl", "900000")],
+                tz: "UTC".into(),
+                ..Default::default()
+            },
+            MATCH_LEAD,
+            armed_at,
+        )
+        .unwrap();
+
+        let other_ep = "https://push.example/other";
+        save_replaced_notifications(
+            &conn,
+            &matches,
+            crate::types::ReplaceNotificationsReq {
+                sub: push_sub(other_ep, "other"),
+                subs: vec![scope_req("sport", "", "cs2", "900000")],
+                tz: "UTC".into(),
+                ..Default::default()
+            },
+            MATCH_LEAD,
+            armed_at,
+        )
+        .unwrap();
+
+        // At 12:00:05Z every 30m and 15m timer above is currently due. Reconcile
+        // ENDPOINT after removing CS2, dropping the 30m lead from LCK, dropping
+        // the NHL star, and excluding LCK match 203.
+        save_replaced_notifications(
+            &conn,
+            &matches,
+            crate::types::ReplaceNotificationsReq {
+                sub: push_sub(ENDPOINT, "ep"),
+                subs: vec![scope_req("league", "lol", "LCK", "900000")],
+                excludes: vec![(203, "lol".into())],
+                tz: "UTC".into(),
+                ..Default::default()
+            },
+            MATCH_LEAD,
+            timestamp("2026-06-25T12:00:05Z"),
+        )
+        .unwrap();
+
+        let mut due =
+            store::due_reminders(&conn, timestamp("2026-06-25T12:00:20Z").as_millisecond())
+                .unwrap();
+        due.sort_by(|a, b| {
+            (&a.endpoint, a.match_id, a.lead_ms).cmp(&(&b.endpoint, b.match_id, b.lead_ms))
+        });
+        assert_eq!(
+            due.iter()
+                .map(|r| (r.endpoint.as_str(), r.match_id, r.sport.as_str(), r.lead_ms))
+                .collect::<Vec<_>>(),
+            vec![
+                (other_ep, 201, "cs2", 900_000),
+                (ENDPOINT, 202, "lol", 900_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn reload_updates_future_clock_format_keeps_sent_and_preserves_reschedule_alert() {
+        let conn = store::open(":memory:").unwrap();
+        let future_match = sport_match(
+            301,
+            Sport::Lol,
+            "LCK",
+            "2026-06-25T18:00:00Z",
+            "T1",
+            "Gen.G",
+        );
+        let sent_match = sport_match(302, Sport::Lol, "LCK", "2026-06-25T18:00:00Z", "DK", "KT");
+        let jumped_initial =
+            sport_match(303, Sport::Lol, "LCK", "2026-06-25T12:30:00Z", "HLE", "DRX");
+        let canceled_initial =
+            sport_match(304, Sport::Lol, "LCK", "2026-06-25T18:00:00Z", "BRO", "NS");
+        let absent_later =
+            sport_match(305, Sport::Cs2, "IEM", "2026-06-25T18:00:00Z", "G2", "NAVI");
+
+        let req_v1 = crate::types::ReplaceNotificationsReq {
+            sub: push_sub(ENDPOINT, "v1"),
+            subs: vec![scope_req("league", "lol", "LCK", "900000")],
+            stars: vec![star_req(305, "cs2", "900000")],
+            tz: "UTC".into(),
+            ..Default::default()
+        };
+        save_replaced_notifications(
+            &conn,
+            &[
+                future_match.clone(),
+                sent_match.clone(),
+                jumped_initial,
+                canceled_initial.clone(),
+                absent_later,
+            ],
+            req_v1,
+            MATCH_LEAD,
+            timestamp("2026-06-25T11:50:00Z"),
+        )
+        .unwrap();
+        store::mark_reminder_sent(&conn, ENDPOINT, 302, "lol", 900_000).unwrap();
+
+        // Snapshot updates before 12:05:00Z reload: match 303 jumps earlier to
+        // 12:15:00Z (new notify 12:00:00Z <= 12:05:00Z < old notify 12:15:00Z),
+        // match 304 becomes Canceled, and match 305 is temporarily absent.
+        let jumped_earlier =
+            sport_match(303, Sport::Lol, "LCK", "2026-06-25T12:15:00Z", "HLE", "DRX");
+        let mut newly_canceled = canceled_initial;
+        newly_canceled.status = MatchStatus::Canceled;
+        let reload_matches = [future_match, sent_match, jumped_earlier, newly_canceled];
+
+        let req_v2 = crate::types::ReplaceNotificationsReq {
+            sub: push_sub(ENDPOINT, "v2"),
+            subs: vec![scope_req("league", "lol", "LCK", "900000")],
+            stars: vec![star_req(305, "cs2", "900000")],
+            tz: "America/New_York".into(),
+            hour24: true,
+            ..Default::default()
+        };
+        save_replaced_notifications(
+            &conn,
+            &reload_matches,
+            req_v2,
+            MATCH_LEAD,
+            timestamp("2026-06-25T12:05:00Z"),
+        )
+        .unwrap();
+
+        let all = store::all_reminders(&conn).unwrap();
+        // (a) Future timer re-rendered in America/New_York + 24h (18:00Z -> 14:00 EDT).
+        let r_future = all.iter().find(|r| r.match_id == 301).unwrap();
+        assert_eq!(r_future.body, "LCK · 14:00 EDT");
+        assert_eq!(r_future.tz, "America/New_York");
+        assert!(r_future.hour24);
+        assert!(!r_future.sent);
+
+        // (b) Sent timer remains sent = 1 even though 302 is still armable at 18:00Z.
+        let r_sent = all.iter().find(|r| r.match_id == 302).unwrap();
+        assert!(r_sent.sent);
+
+        // (e) Temporarily absent match survives in reminders.
+        assert!(
+            all.iter()
+                .any(|r| r.match_id == 305 && r.sport == "cs2" && !r.sent)
+        );
+
+        // (c) & (d) Next sender tick at 12:05:20Z still emits the crossed-earlier
+        // CollapseAlert for 303 and the cancel alert for 304.
+        let plan = cache::reschedule_plan(
+            &all,
+            &reload_matches,
+            timestamp("2026-06-25T12:05:20Z").as_millisecond(),
+        );
+        assert_eq!(plan.alerts.len(), 1);
+        assert_eq!(plan.alerts[0].reminder.match_id, 303);
+        assert!(
+            plan.alerts[0]
+                .reminder
+                .body
+                .ends_with(" — earlier than scheduled"),
+            "unexpected alert body: {}",
+            plan.alerts[0].reminder.body
+        );
+        assert_eq!(plan.cancel_alerts.len(), 1);
+        assert_eq!(plan.cancel_alerts[0].match_id, 304);
+        assert_eq!(plan.cancel_alerts[0].body, "LCK · canceled");
+    }
+
+    #[test]
+    fn replace_notifications_sanitizes_leads_caps_lists_and_rejects_blank_endpoint() {
+        let conn = store::open(":memory:").unwrap();
+        let m = sport_match(
+            401,
+            Sport::Lol,
+            "LCK",
+            "2026-06-25T20:00:00Z",
+            "T1",
+            "Gen.G",
+        );
+        let now = timestamp("2026-06-25T12:00:00Z");
+
+        let blank = crate::types::ReplaceNotificationsReq {
+            sub: push_sub("   ", "v1"),
+            ..Default::default()
+        };
+        assert!(
+            save_replaced_notifications(&conn, std::slice::from_ref(&m), blank, MATCH_LEAD, now)
+                .is_err()
+        );
+
+        let many_subs: Vec<crate::types::ReplaceScopeReq> = (0..1_050)
+            .map(|i| crate::types::ReplaceScopeReq {
+                kind: "team".into(),
+                sport: "lol".into(),
+                value: format!("Team {i}"),
+                leads: "bogus,-5,999999999999".into(),
+            })
+            .collect();
+        let many_excludes: Vec<(i64, String)> =
+            (0..1_050).map(|i| (10_000 + i, "lol".into())).collect();
+        let req = crate::types::ReplaceNotificationsReq {
+            sub: push_sub(ENDPOINT, "v1"),
+            subs: many_subs,
+            stars: vec![crate::types::ReplaceStarReq {
+                match_id: 401,
+                sport: String::new(),
+                leads:
+                    "0,60000,120000,180000,240000,300000,360000,420000,480000,540000,600000,660000"
+                        .into(),
+            }],
+            excludes: many_excludes,
+            tz: "UTC".into(),
+            hour24: true,
+        };
+        save_replaced_notifications(&conn, std::slice::from_ref(&m), req, MATCH_LEAD, now).unwrap();
+
+        let stored_subs = store::list_endpoint_subscriptions(&conn, ENDPOINT).unwrap();
+        assert_eq!(stored_subs.len(), 1_000);
+        assert_eq!(stored_subs[0].lead_list, vec![MATCH_LEAD]);
+        assert_eq!(store::list_exclusions(&conn).unwrap().len(), 1_000);
+        let reminders = store::all_reminders(&conn).unwrap();
+        assert_eq!(reminders.len(), 10);
+        assert!(reminders.iter().all(|r| r.sport == "lol"));
+    }
 }
 
 /// Subscribe to a whole sport ("sport"/"cs2"|"lol") or event (`"league"/<name>`).
@@ -1125,17 +1819,58 @@ pub async fn exclude_reminder(req: ReminderReq) -> Result<(), ServerFnError> {
     }
 }
 
-/// Clear everything this endpoint is signed up for — all subscriptions,
-/// opt-outs and pending reminders — except the pending reminders on the
-/// `(match id, sport slug)` matches in `keep` (see `store::clear_endpoint`).
-/// Clearing everything passes none; a browser re-arming its state passes its
-/// stars.
+/// Atomically reconcile an endpoint's subscriptions, stars, and opt-outs in one
+/// SQLite transaction so reloads, clock-format toggles, and override imports
+/// preserve due and soon-due timers across sports.
+#[server(ReplaceNotifications, "/api")]
+pub async fn replace_notifications(req: ReplaceNotificationsReq) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        let cfg = crate::config::Config::from_env();
+        if !cfg.push_enabled() || cfg.db_path.is_empty() {
+            return Err(ServerFnError::new("reminders are not available"));
+        }
+        let prepared = prepare_replace_notifications(req, cfg.reminder_lead_ms)?;
+        let plan = cache::replace_plan_from_snapshot(
+            &prepared.sub,
+            &prepared.subs,
+            &prepared.stars,
+            &prepared.exclude_set,
+            &prepared.tz,
+            prepared.hour24,
+            jiff::Timestamp::now(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let conn = crate::store::shared(&cfg.db_path)
+                .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
+            crate::store::replace_endpoint(
+                &conn,
+                &crate::store::EndpointReplacement {
+                    sub: &prepared.sub,
+                    subs: &prepared.subs,
+                    stars: &plan.stars,
+                    excludes: &prepared.excludes,
+                    armable: &plan.armable,
+                },
+            )
+            .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
+            Ok::<(), ServerFnError>(())
+        })
+        .await
+        .unwrap_or_else(|_| Err(ServerFnError::new("task panicked")))?;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = req;
+        Ok(())
+    }
+}
+
+/// Clear everything this endpoint is signed up for: all subscriptions,
+/// opt-outs, and pending reminders (see `store::clear_endpoint`).
 #[server(ClearNotifications, "/api")]
-pub async fn clear_notifications(
-    endpoint: String,
-    // The form encoding sends no field for an empty list, so it must default.
-    #[server(default)] keep: Vec<(i64, String)>,
-) -> Result<(), ServerFnError> {
+pub async fn clear_notifications(endpoint: String) -> Result<(), ServerFnError> {
     #[cfg(feature = "ssr")]
     {
         let cfg = crate::config::Config::from_env();
@@ -1145,7 +1880,7 @@ pub async fn clear_notifications(
         tokio::task::spawn_blocking(move || {
             let conn = crate::store::shared(&cfg.db_path)
                 .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
-            crate::store::clear_endpoint(&conn, &endpoint, &keep)
+            crate::store::clear_endpoint(&conn, &endpoint)
                 .map_err(|e| ServerFnError::new(format!("db: {e}")))?;
             Ok::<(), ServerFnError>(())
         })
@@ -1155,7 +1890,7 @@ pub async fn clear_notifications(
     }
     #[cfg(not(feature = "ssr"))]
     {
-        let _ = (endpoint, keep);
+        let _ = endpoint;
         Ok(())
     }
 }

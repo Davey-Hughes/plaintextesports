@@ -586,6 +586,53 @@ pub struct SubscribeReq {
     pub hour24: bool,
 }
 
+/// One subscription scope inside a [`ReplaceNotificationsReq`].
+///
+/// `leads` is comma-joined milliseconds rather than a nested `Vec<i64>` so the
+/// `PostUrl` (`serde_qs`) form codec never encodes a `Vec` inside a `Vec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaceScopeReq {
+    /// `"sport"`, `"league"`, `"team"`, or `"event"`.
+    pub kind: String,
+    /// The scope's game slug (empty for a whole-sport scope or legacy entry).
+    #[serde(default)]
+    pub sport: String,
+    /// Sport slug for `"sport"`, else the league, team, or full event name.
+    pub value: String,
+    /// Comma-joined lead offsets in milliseconds; empty falls back to config.
+    #[serde(default)]
+    pub leads: String,
+}
+
+/// One explicitly starred match inside a [`ReplaceNotificationsReq`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaceStarReq {
+    pub match_id: i64,
+    /// The match's sport slug (empty falls back to id lookup against the snapshot).
+    #[serde(default)]
+    pub sport: String,
+    /// Comma-joined lead offsets in milliseconds; empty falls back to config.
+    #[serde(default)]
+    pub leads: String,
+}
+
+/// Full notification state for one push endpoint, sent atomically on page load,
+/// clock-format changes, and override imports.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaceNotificationsReq {
+    pub sub: PushSub,
+    #[serde(default)]
+    pub subs: Vec<ReplaceScopeReq>,
+    #[serde(default)]
+    pub stars: Vec<ReplaceStarReq>,
+    #[serde(default)]
+    pub excludes: Vec<(i64, String)>,
+    #[serde(default)]
+    pub tz: String,
+    #[serde(default)]
+    pub hour24: bool,
+}
+
 /// The notifications page's starred-match data: the still-upcoming ones to show,
 /// plus the uids the server knows are finished/started so the client can silently
 /// drop them (so a finished match neither shows nor lingers in the export).
@@ -881,6 +928,241 @@ mod type_tests {
         assert_eq!(r.participant, "AUR Huanmie");
         assert_eq!(r.prize, "");
         assert!(!r.eliminated);
+    }
+
+    #[test]
+    fn replace_notifications_req_serde_roundtrip_and_defaults() {
+        let sub = PushSub {
+            endpoint: "https://push.example/ep?k=1&v=2".into(),
+            p256dh: "p+key".into(),
+            auth: "a/key".into(),
+        };
+        let empty = ReplaceNotificationsReq {
+            sub: sub.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            empty,
+            serde_json::from_str::<ReplaceNotificationsReq>(
+                &serde_json::to_string(&empty).unwrap()
+            )
+            .unwrap()
+        );
+
+        let full = ReplaceNotificationsReq {
+            sub,
+            subs: vec![
+                ReplaceScopeReq {
+                    kind: "sport".into(),
+                    sport: String::new(),
+                    value: "cs2".into(),
+                    leads: "900000,0".into(),
+                },
+                ReplaceScopeReq {
+                    kind: "team".into(),
+                    sport: "lol".into(),
+                    value: "T1 & Friends".into(),
+                    leads: String::new(),
+                },
+                ReplaceScopeReq {
+                    kind: "event".into(),
+                    sport: "motorsport".into(),
+                    value: "F1 · São Paulo & Sprint".into(),
+                    leads: "3600000,900000,0".into(),
+                },
+            ],
+            stars: vec![
+                ReplaceStarReq {
+                    match_id: 42,
+                    sport: "lol".into(),
+                    leads: "900000,0".into(),
+                },
+                ReplaceStarReq {
+                    match_id: 99,
+                    sport: String::new(),
+                    leads: String::new(),
+                },
+            ],
+            excludes: vec![(77, "nba".into()), (88, "cs2".into())],
+            tz: "America/New_York".into(),
+            hour24: true,
+        };
+        assert_eq!(
+            full,
+            serde_json::from_str::<ReplaceNotificationsReq>(&serde_json::to_string(&full).unwrap())
+                .unwrap()
+        );
+
+        let minimal: ReplaceNotificationsReq = serde_json::from_str(
+            r#"{"sub":{"endpoint":"https://e","p256dh":"p","auth":"a"},"subs":[{"kind":"sport","value":"lol"}],"stars":[{"match_id":7}]}"#,
+        )
+        .unwrap();
+        assert_eq!(minimal.subs[0].sport, "");
+        assert_eq!(minimal.subs[0].leads, "");
+        assert_eq!(minimal.stars[0].sport, "");
+        assert_eq!(minimal.stars[0].leads, "");
+        assert_eq!(minimal.excludes, Vec::<(i64, String)>::new());
+        assert_eq!(minimal.tz, "");
+        assert!(!minimal.hour24);
+    }
+
+    #[cfg(feature = "ssr")]
+    fn post_url_roundtrip(req: ReplaceNotificationsReq) -> ReplaceNotificationsReq {
+        use leptos::prelude::ServerFnError;
+        use leptos::server_fn::{
+            Bytes,
+            codec::{FromReq, IntoReq, PostUrl},
+            request::ClientReq,
+        };
+
+        struct EncodedPost(String);
+
+        impl ClientReq<ServerFnError> for EncodedPost {
+            type FormData = ();
+
+            fn try_new_req_query(
+                _path: &str,
+                _content_type: &str,
+                _accepts: &str,
+                _query: &str,
+                _method: http::Method,
+            ) -> Result<Self, ServerFnError> {
+                unreachable!()
+            }
+
+            fn try_new_req_text(
+                _path: &str,
+                content_type: &str,
+                _accepts: &str,
+                body: String,
+                method: http::Method,
+            ) -> Result<Self, ServerFnError> {
+                assert_eq!(method, http::Method::POST);
+                assert_eq!(content_type, "application/x-www-form-urlencoded");
+                Ok(Self(body))
+            }
+
+            fn try_new_req_bytes(
+                _path: &str,
+                _content_type: &str,
+                _accepts: &str,
+                _body: Bytes,
+                _method: http::Method,
+            ) -> Result<Self, ServerFnError> {
+                unreachable!()
+            }
+
+            fn try_new_req_form_data(
+                _path: &str,
+                _accepts: &str,
+                _content_type: &str,
+                _body: Self::FormData,
+                _method: http::Method,
+            ) -> Result<Self, ServerFnError> {
+                unreachable!()
+            }
+
+            fn try_new_req_multipart(
+                _path: &str,
+                _accepts: &str,
+                _body: Self::FormData,
+                _method: http::Method,
+            ) -> Result<Self, ServerFnError> {
+                unreachable!()
+            }
+
+            fn try_new_req_streaming(
+                _path: &str,
+                _accepts: &str,
+                _content_type: &str,
+                _body: impl futures::Stream<Item = Bytes> + Send + 'static,
+                _method: http::Method,
+            ) -> Result<Self, ServerFnError> {
+                unreachable!()
+            }
+        }
+
+        let call = crate::server::ReplaceNotifications { req };
+        let encoded: EncodedPost = IntoReq::<PostUrl, EncodedPost, ServerFnError>::into_req(
+            call,
+            "/api/replace_notifications",
+            "application/json",
+        )
+        .unwrap();
+        let http_req = http::Request::builder()
+            .method(http::Method::POST)
+            .header(
+                http::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(Bytes::from(encoded.0))
+            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(<crate::server::ReplaceNotifications as FromReq<
+            PostUrl,
+            http::Request<Bytes>,
+            ServerFnError,
+        >>::from_req(http_req))
+            .unwrap()
+            .req
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn replace_notifications_req_post_url_roundtrip() {
+        let sub = PushSub {
+            endpoint: "https://push.example/send?token=a&b=c".into(),
+            p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQ".into(),
+            auth: "tBHItJI5svbpez7KI4CCXg".into(),
+        };
+
+        let empty = ReplaceNotificationsReq {
+            sub: sub.clone(),
+            ..Default::default()
+        };
+        assert_eq!(post_url_roundtrip(empty.clone()), empty);
+
+        let populated = ReplaceNotificationsReq {
+            sub,
+            subs: vec![
+                ReplaceScopeReq {
+                    kind: "sport".into(),
+                    sport: String::new(),
+                    value: "lol".into(),
+                    leads: "900000,0".into(),
+                },
+                ReplaceScopeReq {
+                    kind: "team".into(),
+                    sport: "cs2".into(),
+                    value: "G2 & Friends".into(),
+                    leads: "900000".into(),
+                },
+                ReplaceScopeReq {
+                    kind: "event".into(),
+                    sport: "cs2".into(),
+                    value: "IEM Katowice & Cologne 2026".into(),
+                    leads: "3600000,900000,0".into(),
+                },
+            ],
+            stars: vec![
+                ReplaceStarReq {
+                    match_id: 42,
+                    sport: "cs2".into(),
+                    leads: "900000,0".into(),
+                },
+                ReplaceStarReq {
+                    match_id: 108,
+                    sport: String::new(),
+                    leads: String::new(),
+                },
+            ],
+            excludes: vec![(101, "nba".into()), (202, "cs2".into())],
+            tz: "America/New_York".into(),
+            hour24: true,
+        };
+        assert_eq!(post_url_roundtrip(populated.clone()), populated);
     }
 }
 

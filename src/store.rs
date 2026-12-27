@@ -1170,6 +1170,23 @@ fn reminder_upsert_sql() -> String {
     )
 }
 
+/// `INSERT … ON CONFLICT … DO UPDATE` upsert that refreshes an unsent timer in
+/// place while leaving `sent = 1` rows untouched.
+pub(crate) fn reminder_upsert_unsent_sql() -> String {
+    format!(
+        "INSERT INTO reminders ({REMINDER_COLS}, sent)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0)
+         ON CONFLICT(endpoint, match_id, sport, lead_ms) DO UPDATE SET
+            p256dh=excluded.p256dh, auth=excluded.auth,
+            notify_at_ms=excluded.notify_at_ms, title=excluded.title,
+            body=excluded.body, url=excluded.url,
+            league=excluded.league, team_a=excluded.team_a,
+            team_b=excluded.team_b, event=excluded.event,
+            tz=excluded.tz, hour24=excluded.hour24
+         WHERE reminders.sent = 0"
+    )
+}
+
 /// Insert a timer row only if one doesn't already exist for that key.
 fn reminder_insert_if_absent_sql() -> String {
     format!(
@@ -1196,11 +1213,12 @@ pub fn add_reminder(conn: &Connection, r: &Reminder) -> rusqlite::Result<()> {
 pub(crate) struct MatchReminderSet {
     pub reminders: Vec<Reminder>,
     pub keep_due_leads: Vec<i64>,
+    pub keep_armed_leads: Vec<i64>,
 }
 
 /// Replace unsent timers for one starred match and clear its opt-out.
 /// `build_set` can read saved subscriptions in the same transaction and name
-/// leads whose already-armed, currently due timers must survive a retry.
+/// leads whose currently due or already-armed covering timers must survive.
 /// Existing sent rows stay sent. If new reminders share a lead, the first wins.
 ///
 /// # Errors
@@ -1222,20 +1240,42 @@ pub(crate) fn set_match_reminders(
     let MatchReminderSet {
         reminders,
         keep_due_leads,
+        keep_armed_leads,
     } = build_set(&tx)?;
     let delete = "DELETE FROM reminders WHERE endpoint=?1 AND match_id=?2 AND sport=?3 AND sent=0";
-    if keep_due_leads.is_empty() {
-        tx.execute(delete, params![endpoint, match_id, sport])?;
-    } else {
-        // The list only contains integer lead offsets, never raw request text.
-        let leads = join_lead_list(&keep_due_leads);
-        let window = due_reminder_window("?4");
-        tx.execute(
-            &format!("{delete} AND NOT (lead_ms IN ({leads}) AND {window})"),
-            params![endpoint, match_id, sport, now_ms],
-        )?;
+    // Both lead lists only contain integer lead offsets, never raw request text.
+    match (keep_due_leads.is_empty(), keep_armed_leads.is_empty()) {
+        (true, true) => {
+            tx.execute(delete, params![endpoint, match_id, sport])?;
+        }
+        (false, true) => {
+            let due = join_lead_list(&keep_due_leads);
+            let window = due_reminder_window("?4");
+            tx.execute(
+                &format!("{delete} AND NOT (lead_ms IN ({due}) AND ({window}))"),
+                params![endpoint, match_id, sport, now_ms],
+            )?;
+        }
+        (true, false) => {
+            let armed = join_lead_list(&keep_armed_leads);
+            tx.execute(
+                &format!("{delete} AND lead_ms NOT IN ({armed})"),
+                params![endpoint, match_id, sport],
+            )?;
+        }
+        (false, false) => {
+            let due = join_lead_list(&keep_due_leads);
+            let armed = join_lead_list(&keep_armed_leads);
+            let window = due_reminder_window("?4");
+            tx.execute(
+                &format!(
+                    "{delete} AND NOT ((lead_ms IN ({due}) AND ({window})) OR lead_ms IN ({armed}))"
+                ),
+                params![endpoint, match_id, sport, now_ms],
+            )?;
+        }
     }
-    // Preserved due and sent timers win over new rows with the same key.
+    // Preserved and sent timers win over new rows with the same key.
     let sql = reminder_insert_if_absent_sql();
     for r in reminders {
         tx.execute(&sql, &reminder_params(&r)[..])?;
@@ -1772,22 +1812,175 @@ pub fn delete_unsent_reminders_by_scope(
     Ok(())
 }
 
-/// Remove everything an endpoint is signed up for — all subscriptions, all
-/// opt-outs, and the unsent reminders on every match but those in `keep`
-/// (`(match id, sport slug)`). Clearing everything keeps nothing; a browser
-/// re-arming its state keeps its stars, since `crate::server::add_reminder`
-/// replaces a star's timers only while its match is in the snapshot, and a
-/// match briefly missing from it would otherwise lose them.
+/// Whether a stored reminder falls inside `(kind, sport, value)`, matching
+/// [`crate::cache::scope_matches`] against the reminder's persisted metadata so
+/// reconciliation works even when the match has started or left the snapshot.
+pub(crate) fn reminder_matches_scope(r: &Reminder, kind: &str, sport: &str, value: &str) -> bool {
+    let sport_ok = sport.is_empty() || r.sport == sport;
+    match kind {
+        "sport" => r.sport == value,
+        "league" => sport_ok && r.league == value,
+        "team" => sport_ok && (r.team_a == value || r.team_b == value),
+        "event" => sport_ok && r.event == value,
+        _ => false,
+    }
+}
+
+/// Desired state for one push endpoint during an atomic reconcile.
+pub struct EndpointReplacement<'a> {
+    pub sub: &'a crate::types::PushSub,
+    pub subs: &'a [Subscription],
+    pub stars: &'a [(i64, String, Vec<i64>)],
+    pub excludes: &'a [(i64, String)],
+    pub armable: &'a [Reminder],
+}
+
+fn load_unsent_endpoint_reminders(
+    conn: &Connection,
+    endpoint: &str,
+) -> rusqlite::Result<Vec<Reminder>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {REMINDER_COLS} FROM reminders WHERE endpoint = ?1 AND sent = 0"
+    ))?;
+    let rows = stmt.query_map(params![endpoint], |r| {
+        Ok(Reminder {
+            endpoint: r.get(0)?,
+            p256dh: r.get(1)?,
+            auth: r.get(2)?,
+            match_id: r.get(3)?,
+            lead_ms: r.get(4)?,
+            notify_at_ms: r.get(5)?,
+            title: r.get(6)?,
+            body: r.get(7)?,
+            url: r.get(8)?,
+            sport: r.get(9)?,
+            league: r.get(10)?,
+            team_a: r.get(11)?,
+            team_b: r.get(12)?,
+            event: r.get(13)?,
+            tz: r.get(14)?,
+            hour24: r.get(15)?,
+            sent: false,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Atomically reconcile one push endpoint's subscriptions, exclusions, and
+/// reminders in a single transaction.
+///
+/// Unsent rows that are newly excluded or no longer covered by any incoming
+/// star or subscription lead are deleted; surviving unsent rows keep their
+/// existing schedule (including currently-due timers, crossed-earlier timers
+/// awaiting [`crate::cache::reschedule_plan`], newly canceled matches awaiting
+/// a cancel notice, and matches temporarily absent from the snapshot) with
+/// refreshed encryption keys; `armable` seeds are upserted onto unsent rows
+/// without touching `sent = 1` latches.
+///
+/// # Errors
+///
+/// Returns a `rusqlite::Error` if any SQLite statement in the transaction fails.
+pub fn replace_endpoint(conn: &Connection, rep: &EndpointReplacement<'_>) -> rusqlite::Result<()> {
+    let endpoint = rep.sub.endpoint.as_str();
+    let tx = conn.unchecked_transaction()?;
+
+    tx.execute(
+        "DELETE FROM subscriptions WHERE endpoint = ?1",
+        params![endpoint],
+    )?;
+    {
+        let mut insert_sub = tx.prepare(
+            "INSERT INTO subscriptions
+                (endpoint, p256dh, auth, scope_kind, scope_sport, scope_value,
+                 lead_ms, lead_list, tz, hour24)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(endpoint, scope_kind, scope_sport, scope_value) DO UPDATE SET
+                p256dh=excluded.p256dh, auth=excluded.auth,
+                lead_ms=excluded.lead_ms, lead_list=excluded.lead_list, tz=excluded.tz,
+                hour24=excluded.hour24",
+        )?;
+        for s in rep.subs {
+            let lead_list = join_lead_list(&s.lead_list);
+            insert_sub.execute(params![
+                endpoint,
+                rep.sub.p256dh,
+                rep.sub.auth,
+                s.scope_kind,
+                s.scope_sport,
+                s.scope_value,
+                s.lead_ms,
+                lead_list,
+                s.tz,
+                s.hour24,
+            ])?;
+        }
+    }
+
+    tx.execute(
+        "DELETE FROM exclusions WHERE endpoint = ?1",
+        params![endpoint],
+    )?;
+    {
+        let mut insert_excl = tx.prepare(
+            "INSERT OR IGNORE INTO exclusions (endpoint, match_id, sport) VALUES (?1, ?2, ?3)",
+        )?;
+        for (match_id, sport) in rep.excludes {
+            insert_excl.execute(params![endpoint, match_id, sport])?;
+        }
+    }
+
+    let pending = load_unsent_endpoint_reminders(&tx, endpoint)?;
+    let excluded_pairs: HashSet<(i64, &str)> = rep
+        .excludes
+        .iter()
+        .map(|(id, sp)| (*id, sp.as_str()))
+        .collect();
+    {
+        let mut delete_rem = tx.prepare(
+            "DELETE FROM reminders
+             WHERE endpoint = ?1 AND match_id = ?2 AND sport = ?3 AND lead_ms = ?4 AND sent = 0",
+        )?;
+        for r in &pending {
+            let is_excluded = excluded_pairs.contains(&(r.match_id, r.sport.as_str()));
+            let covered_by_star = rep.stars.iter().any(|(id, sport, leads)| {
+                *id == r.match_id
+                    && (sport.is_empty() || sport == &r.sport)
+                    && leads.contains(&r.lead_ms)
+            });
+            let covered_by_sub = rep.subs.iter().any(|s| {
+                reminder_matches_scope(r, &s.scope_kind, &s.scope_sport, &s.scope_value)
+                    && s.lead_list.contains(&r.lead_ms)
+            });
+            if is_excluded || (!covered_by_star && !covered_by_sub) {
+                delete_rem.execute(params![endpoint, r.match_id, r.sport, r.lead_ms])?;
+            }
+        }
+    }
+
+    tx.execute(
+        "UPDATE reminders SET p256dh = ?1, auth = ?2 WHERE endpoint = ?3 AND sent = 0",
+        params![rep.sub.p256dh, rep.sub.auth, endpoint],
+    )?;
+
+    if !rep.armable.is_empty() {
+        let sql = reminder_upsert_unsent_sql();
+        let mut upsert = tx.prepare(&sql)?;
+        for r in rep.armable {
+            upsert.execute(&reminder_params(r)[..])?;
+        }
+    }
+
+    tx.commit()
+}
+
+/// Remove everything an endpoint is signed up for: all subscriptions, all
+/// opt-outs, and every unsent reminder. Sent rows stay in place so re-subscribing
+/// before a still-upcoming match does not re-fire a timer that already went out.
 ///
 /// # Errors
 ///
 /// Returns a `rusqlite::Error` if the underlying SQLite call fails.
-pub fn clear_endpoint(
-    conn: &Connection,
-    endpoint: &str,
-    keep: &[(i64, String)],
-) -> rusqlite::Result<()> {
-    let keep: HashSet<(i64, &str)> = keep.iter().map(|(id, s)| (*id, s.as_str())).collect();
+pub fn clear_endpoint(conn: &Connection, endpoint: &str) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM subscriptions WHERE endpoint = ?1",
@@ -1797,22 +1990,10 @@ pub fn clear_endpoint(
         "DELETE FROM exclusions WHERE endpoint = ?1",
         params![endpoint],
     )?;
-    {
-        let pending: Vec<(i64, String)> = tx
-            .prepare(
-                "SELECT DISTINCT match_id, sport FROM reminders WHERE endpoint = ?1 AND sent = 0",
-            )?
-            .query_map(params![endpoint], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut delete = tx.prepare(
-            "DELETE FROM reminders WHERE endpoint = ?1 AND match_id = ?2 AND sport = ?3 AND sent = 0",
-        )?;
-        for (id, sport) in &pending {
-            if !keep.contains(&(*id, sport.as_str())) {
-                delete.execute(params![endpoint, id, sport])?;
-            }
-        }
-    }
+    tx.execute(
+        "DELETE FROM reminders WHERE endpoint = ?1 AND sent = 0",
+        params![endpoint],
+    )?;
     tx.commit()
 }
 
@@ -3256,6 +3437,70 @@ mod tests {
     }
 
     #[test]
+    fn set_match_reminders_keeps_due_and_armed_leads() {
+        let conn = open(":memory:").unwrap();
+        let ep = "https://push.example/x";
+        let begin = 10_000_000_i64;
+        let make = |lead_ms: i64, body: &str| {
+            let mut r = reminder(7);
+            r.endpoint = ep.into();
+            r.sport = "lol".into();
+            r.lead_ms = lead_ms;
+            r.notify_at_ms = begin - lead_ms;
+            r.body = body.into();
+            r
+        };
+        for lead in [30 * 60_000, 15 * 60_000, 10 * 60_000, 5 * 60_000] {
+            add_reminder(&conn, &make(lead, "initial")).unwrap();
+        }
+
+        // At begin - 890_000, 15m is due while 10m and 5m are still ahead.
+        let now = begin - 890_000;
+        set_match_reminders(&conn, ep, 7, "lol", now, |_| {
+            Ok(MatchReminderSet {
+                reminders: vec![make(5 * 60_000, "updated")],
+                keep_due_leads: vec![15 * 60_000, 5 * 60_000],
+                keep_armed_leads: vec![10 * 60_000],
+            })
+        })
+        .unwrap();
+
+        let rows: Vec<(i64, String)> = conn
+            .prepare("SELECT lead_ms, body FROM reminders WHERE match_id=7 ORDER BY lead_ms")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (5 * 60_000, "updated".into()),
+                (10 * 60_000, "initial".into()),
+                (15 * 60_000, "initial".into()),
+            ]
+        );
+
+        // `keep_armed_leads` alone (empty `keep_due_leads`) preserves armed rows.
+        set_match_reminders(&conn, ep, 7, "lol", now, |_| {
+            Ok(MatchReminderSet {
+                reminders: Vec::new(),
+                keep_due_leads: Vec::new(),
+                keep_armed_leads: vec![10 * 60_000],
+            })
+        })
+        .unwrap();
+        let remaining: Vec<i64> = conn
+            .prepare("SELECT lead_ms FROM reminders WHERE match_id=7 ORDER BY lead_ms")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(remaining, vec![10 * 60_000]);
+    }
+
+    #[test]
     fn mark_one_timer_sent_leaves_the_others_due() {
         let conn = open(":memory:").unwrap();
         let mut a = reminder(9);
@@ -3627,13 +3872,13 @@ mod tests {
             },
         )
         .unwrap();
-        clear_endpoint(&conn, "https://push.example/x", &[]).unwrap();
+        clear_endpoint(&conn, "https://push.example/x").unwrap();
         assert_eq!(due_reminders(&conn, 1000).unwrap().len(), 0);
         assert_eq!(list_subscriptions(&conn).unwrap().len(), 0);
     }
 
     #[test]
-    fn clear_endpoint_spares_the_kept_matches_unsent_reminders() {
+    fn clear_endpoint_preserves_sent_and_other_endpoints() {
         let conn = open(":memory:").unwrap();
         let ep = "https://push.example/x";
         let sub = |endpoint: &str| Subscription {
@@ -3652,18 +3897,16 @@ mod tests {
         add_subscription(&conn, &sub("other")).unwrap();
         exclude_match(&conn, ep, 5, "tft").unwrap();
         exclude_match(&conn, "other", 5, "tft").unwrap();
-        // Kept: a star on TFT row 1.
         add_reminder(&conn, &tft_reminder(1, ep)).unwrap();
-        // Not kept: another row, and a LoL match sharing the kept id.
         add_reminder(&conn, &tft_reminder(2, ep)).unwrap();
         add_reminder(&conn, &reminder(1)).unwrap();
         add_reminder(&conn, &tft_reminder(3, ep)).unwrap();
         mark_reminder_sent(&conn, ep, 3, "tft", 900_000).unwrap();
         add_reminder(&conn, &tft_reminder(2, "other")).unwrap();
-        clear_endpoint(&conn, ep, &[(1, "tft".into())]).unwrap();
+        clear_endpoint(&conn, ep).unwrap();
         assert_eq!(
             reminder_keys(&conn),
-            [key(ep, 1, "tft"), key(ep, 3, "tft"), key("other", 2, "tft")]
+            [key(ep, 3, "tft"), key("other", 2, "tft")]
         );
         assert_eq!(exclusion_keys(&conn), [key("other", 5, "tft")]);
         let subs: Vec<String> = list_subscriptions(&conn)
@@ -3672,6 +3915,87 @@ mod tests {
             .map(|s| s.endpoint)
             .collect();
         assert_eq!(subs, ["other"]);
+    }
+
+    #[test]
+    fn replace_notifications_store_reconciles_scopes_keys_and_sent_latch() {
+        let r = reminder(1);
+        assert!(reminder_matches_scope(&r, "sport", "", "lol"));
+        assert!(!reminder_matches_scope(&r, "sport", "", "cs2"));
+        assert!(reminder_matches_scope(&r, "league", "lol", "LCK"));
+        assert!(!reminder_matches_scope(&r, "league", "cs2", "LCK"));
+        assert!(reminder_matches_scope(&r, "team", "lol", "T1"));
+        assert!(reminder_matches_scope(&r, "team", "", "Gen.G"));
+        assert!(reminder_matches_scope(&r, "event", "lol", "LCK Spring"));
+        assert!(!reminder_matches_scope(&r, "bogus", "lol", "LCK"));
+
+        let conn = open(":memory:").unwrap();
+        let ep = "https://push.example/x";
+        add_reminder(&conn, &reminder(1)).unwrap();
+        add_reminder(&conn, &reminder(2)).unwrap();
+        add_reminder(&conn, &reminder(3)).unwrap();
+        mark_reminder_sent(&conn, ep, 3, "lol", 900_000).unwrap();
+        add_reminder(&conn, &tft_reminder(9, "other")).unwrap();
+
+        let sub = crate::types::PushSub {
+            endpoint: ep.into(),
+            p256dh: "fresh-p".into(),
+            auth: "fresh-a".into(),
+        };
+        let kept_sub = Subscription {
+            endpoint: ep.into(),
+            p256dh: sub.p256dh.clone(),
+            auth: sub.auth.clone(),
+            scope_kind: "team".into(),
+            scope_sport: "lol".into(),
+            scope_value: "Gen.G".into(),
+            lead_ms: 900_000,
+            lead_list: vec![900_000],
+            tz: "UTC".into(),
+            hour24: true,
+        };
+        let mut try_overwrite_sent = reminder(3);
+        try_overwrite_sent.p256dh = "fresh-p".into();
+        try_overwrite_sent.auth = "fresh-a".into();
+        try_overwrite_sent.body = "rewritten".into();
+
+        replace_endpoint(
+            &conn,
+            &EndpointReplacement {
+                sub: &sub,
+                subs: &[kept_sub],
+                stars: &[],
+                excludes: &[(2, "lol".into())],
+                armable: &[try_overwrite_sent],
+            },
+        )
+        .unwrap();
+
+        let rows = all_reminders(&conn).unwrap();
+        let r1 = rows
+            .iter()
+            .find(|row| row.endpoint == ep && row.match_id == 1)
+            .unwrap();
+        assert_eq!(r1.p256dh, "fresh-p");
+        assert_eq!(r1.auth, "fresh-a");
+        assert!(!r1.sent);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.endpoint == ep && row.match_id == 2)
+        );
+        let r3 = rows
+            .iter()
+            .find(|row| row.endpoint == ep && row.match_id == 3)
+            .unwrap();
+        assert!(r3.sent);
+        assert_eq!(r3.body, "LCK");
+        assert!(
+            rows.iter()
+                .any(|row| row.endpoint == "other" && row.match_id == 9)
+        );
+        assert_eq!(exclusion_keys(&conn), [key(ep, 2, "lol")]);
+        assert_eq!(list_endpoint_subscriptions(&conn, ep).unwrap().len(), 1);
     }
 
     #[test]
