@@ -26,6 +26,7 @@ use serde::Deserialize;
 
 const BASE: &str = "https://api.ocblacktop.com/v1";
 const API_KEY_HEADER: &str = "x-api-key";
+const LIVE_CONFIRMATION: SignedDuration = SignedDuration::from_mins(15);
 
 // Distinct high id ranges per series so WRC/WEC/F1 ids never collide (they now
 // share Sport::Motorsport, and match identity is (sport, id)). F1's are season-
@@ -60,17 +61,109 @@ fn flag(two_code: &str) -> String {
     }
 }
 
-/// Map the API's status string to ours; for a vague "scheduled"/unknown, infer
-/// from the event window so an in-progress or just-finished event reads right.
-fn status_of(api: &str, begin: Timestamp, end: Timestamp, now: Timestamp) -> MatchStatus {
-    match api.to_ascii_lowercase().as_str() {
+fn reported_status(api: &str) -> Option<MatchStatus> {
+    Some(match api.to_ascii_lowercase().as_str() {
         "completed" | "finished" | "final" => MatchStatus::Finished,
         "cancelled" | "canceled" | "postponed" => MatchStatus::Canceled,
         "live" | "running" | "ongoing" | "in_progress" | "in-progress" => MatchStatus::Live,
-        _ if now > end => MatchStatus::Finished,
-        _ if now >= begin => MatchStatus::Live,
-        _ => MatchStatus::Upcoming,
+        _ => return None,
+    })
+}
+
+/// Date-only events keep their existing inclusive calendar window.
+fn status_of(api: &str, begin: Timestamp, end: Timestamp, now: Timestamp) -> MatchStatus {
+    reported_status(api).unwrap_or_else(|| {
+        if now > end {
+            MatchStatus::Finished
+        } else if now >= begin {
+            MatchStatus::Live
+        } else {
+            MatchStatus::Upcoming
+        }
+    })
+}
+
+fn timed_end(begin: Timestamp, league: &str, race: bool, event: &str) -> Option<Timestamp> {
+    let hours = match (league, race) {
+        ("WRC", _) => 1,
+        ("MotoGP", _) | ("WEC", false) => 2,
+        ("WEC", true) if event.to_ascii_lowercase().contains("24 hours of le mans") => 24,
+        ("WEC", true) => 8,
+        _ => return None,
+    };
+    Some(
+        begin
+            .checked_add(SignedDuration::from_hours(hours))
+            .unwrap_or(Timestamp::MAX),
+    )
+}
+
+/// Pre-#44 placeholders used this exact shape. A timed race cached at noon
+/// without any timing metadata is indistinguishable, so prefer the placeholder.
+fn is_legacy_race_placeholder(m: &NormalizedMatch) -> bool {
+    m.sport == Sport::Motorsport
+        && matches!(m.league.as_str(), "MotoGP" | "WEC")
+        && m.team_a.label == "Race"
+        && m.motor_live_until.is_none()
+        && m.motor_result_ref.is_none()
+        && m.venue_tz.is_none()
+        && TimeZone::UTC.to_datetime(m.begin_at).time() == crate::feed::NOON
+}
+
+/// Recover the estimate for a timed row cached before cutoffs were stored.
+pub(crate) fn estimated_end(m: &NormalizedMatch) -> Option<Timestamp> {
+    if m.sport != Sport::Motorsport || m.date_only || is_legacy_race_placeholder(m) {
+        return None;
     }
+    // Older rally placeholders could have date_only unset, but only a
+    // timed stage links to a stage classification.
+    if m.league == "WRC"
+        && m.motor_result_ref
+            .as_ref()
+            .is_some_and(|r| r.session_id.is_empty())
+    {
+        return None;
+    }
+    // The race takes the event id (see session_match_id). Older WEC rows
+    // without a result reference can label the race with the event name.
+    let race = m.league == "WEC"
+        && m.motor_result_ref.as_ref().map_or_else(
+            || {
+                let event = m
+                    .series_name
+                    .rsplit_once(' ')
+                    .filter(|(_, year)| year.parse::<i16>().is_ok())
+                    .map_or(m.series_name.as_str(), |(name, _)| name);
+                m.team_a.label.eq_ignore_ascii_case("race")
+                    || m.team_a.label.eq_ignore_ascii_case(event)
+            },
+            |r| m.id == WEC_ID_BASE + stable_hash(&r.event_id),
+        );
+    timed_end(m.begin_at, &m.league, race, &m.series_name)
+}
+
+fn set_timed_status(
+    m: &mut NormalizedMatch,
+    api: &str,
+    end: Timestamp,
+    now: Timestamp,
+    confirmation: SignedDuration,
+) {
+    let reported = reported_status(api);
+    m.motor_live_until = Some(if reported == Some(MatchStatus::Live) {
+        end.max(now.checked_add(confirmation).unwrap_or(Timestamp::MAX))
+    } else {
+        end
+    });
+    m.status = reported.unwrap_or_else(|| {
+        if now >= end {
+            MatchStatus::Finished
+        } else if now >= m.begin_at {
+            MatchStatus::Live
+        } else {
+            MatchStatus::Upcoming
+        }
+    });
 }
 
 fn parse_date(d: &str) -> Option<Timestamp> {
@@ -329,9 +422,7 @@ fn rally_stage_matches(r: &Rally, detail: &RallyDetail, now: Timestamp) -> Vec<N
         .chain(sch.power_stage.iter())
         .filter_map(|s| {
             let begin = s.start_time.as_deref().and_then(parse_dt)?;
-            // Stages are short (a closed road, run once); give a vague status a
-            // one-hour live window before it reads as finished.
-            let status = status_of(&s.status, begin, begin + SignedDuration::from_hours(1), now);
+            let end = timed_end(begin, "WRC", false, &r.name)?;
             let mut m = motorsport_match(
                 WRC_ID_BASE + stable_hash(&s.id),
                 "WRC",
@@ -339,9 +430,10 @@ fn rally_stage_matches(r: &Rally, detail: &RallyDetail, now: Timestamp) -> Vec<N
                 &r.name,
                 utc_date(begin).year(),
                 begin,
-                status,
+                MatchStatus::Upcoming,
                 &r.location,
             );
+            set_timed_status(&mut m, &s.status, end, now, LIVE_CONFIRMATION);
             m.venue_tz = venue_tz.map(str::to_string);
             // Each stage row links to that stage's own times.
             m.motor_result_ref = Some(crate::types::MotorResultRef {
@@ -429,7 +521,7 @@ pub async fn fetch_wrc(
     let Ok(detail) = get::<RallyDetail>(client, key, &detail_url).await else {
         return Ok((rows, 2));
     };
-    let stages = rally_stage_matches(active, &detail, now);
+    let stages = rally_stage_matches(active, &detail, Timestamp::now());
     if !stages.is_empty() {
         let placeholder_id = WRC_ID_BASE + stable_hash(&active.id);
         rows.retain(|m| m.id != placeholder_id);
@@ -519,33 +611,25 @@ fn session_has_result(kind: &str) -> bool {
 
 /// Every session of a weekend as its own row (like an F1 weekend), each at its
 /// real UTC start with the venue-local time available — the shared shape behind
-/// both WEC and MotoGP. `race_window` is how long the race reads as live when the
-/// feed's status is vague (WEC enduros run hours; a MotoGP race ~1 h). When
-/// `with_results`, results-bearing sessions get a [`crate::types::MotorResultRef`]
-/// so the detail
-/// page can fetch that session's finishing order. An event whose schedule isn't
+/// both WEC and MotoGP. Results-bearing sessions get a [`crate::types::MotorResultRef`]
+/// so the detail page can fetch that session's finishing order. An event whose schedule isn't
 /// published yet yields a single date-only placeholder (noon UTC, no clock).
-#[allow(clippy::too_many_arguments)]
 fn sessions_to_matches(
     e: &Event,
     league: &str,
     id_base: i64,
     venue_tz: Option<&'static str>,
-    race_window: SignedDuration,
-    with_results: bool,
     now: Timestamp,
+    race_confirmation: SignedDuration,
+    previous: &[NormalizedMatch],
 ) -> Vec<NormalizedMatch> {
     let mut out: Vec<NormalizedMatch> = e
         .schedule
         .iter()
         .filter_map(|s| {
             let begin = s.start_time.as_deref().and_then(parse_dt)?;
-            let win = if s.kind.eq_ignore_ascii_case("race") {
-                race_window
-            } else {
-                SignedDuration::from_hours(2)
-            };
-            let status = status_of(&s.status, begin, begin + win, now);
+            let race = s.kind.eq_ignore_ascii_case("race");
+            let end = timed_end(begin, league, race, &e.name)?;
             let mut m = motorsport_match(
                 session_match_id(id_base, &e.id, Some(s)),
                 league,
@@ -553,14 +637,20 @@ fn sessions_to_matches(
                 &e.name,
                 utc_date(begin).year(),
                 begin,
-                status,
+                MatchStatus::Upcoming,
                 &e.location,
             );
+            let confirmation = if race {
+                race_confirmation
+            } else {
+                LIVE_CONFIRMATION
+            };
+            set_timed_status(&mut m, &s.status, end, now, confirmation);
             // A real session start → offer the venue-local time (like F1/MLB).
             m.venue_tz = venue_tz.map(str::to_string);
             // Link the detail page to this session's results, when the series
             // exposes them and the session is one that's classified.
-            if with_results && !s.id.is_empty() && session_has_result(&s.kind) {
+            if !s.id.is_empty() && session_has_result(&s.kind) {
                 m.motor_result_ref = Some(crate::types::MotorResultRef {
                     series: league.to_string(),
                     event_id: e.id.clone(),
@@ -570,6 +660,31 @@ fn sessions_to_matches(
             Some(m)
         })
         .collect();
+    let race_id = session_match_id(id_base, &e.id, None);
+    if !out.iter().any(|m| m.id == race_id)
+        && let Some(race) = previous.iter().find(|m| {
+            m.id == race_id && m.league == league && !m.date_only && !is_legacy_race_placeholder(m)
+        })
+    {
+        // The race row is keyed by event, so an untimed race report still
+        // applies to the saved start. Without a fresh start, only terminal
+        // reports can change the saved status.
+        let terminal_status = |status: &str| {
+            reported_status(status)
+                .filter(|status| matches!(status, MatchStatus::Finished | MatchStatus::Canceled))
+        };
+        let mut race = race.clone();
+        if let Some(status) = e
+            .schedule
+            .iter()
+            .filter(|s| s.kind.eq_ignore_ascii_case("race"))
+            .find_map(|s| terminal_status(&s.status))
+            .or_else(|| terminal_status(&e.status))
+        {
+            race.status = status;
+        }
+        out.push(race);
+    }
     if out.is_empty() {
         // No schedule yet: a date-only placeholder anchored at noon UTC (so the
         // viewer's day is right) for the race to come. The view shows no clock and
@@ -581,7 +696,7 @@ fn sessions_to_matches(
             });
             let status = status_of(&e.status, begin, end, now);
             let mut m = motorsport_match(
-                session_match_id(id_base, &e.id, None),
+                race_id,
                 league,
                 "Race",
                 &e.name,
@@ -600,15 +715,20 @@ fn sessions_to_matches(
 /// Every WEC session of an event as its own row (placeholders for unpublished
 /// rounds). WEC sessions carry results (race / qualifying), so they get result
 /// links — the detail/event pages fetch each session's order on demand.
-fn event_to_matches(e: &Event, now: Timestamp) -> Vec<NormalizedMatch> {
+fn event_to_matches(
+    e: &Event,
+    now: Timestamp,
+    confirmation: SignedDuration,
+    previous: &[NormalizedMatch],
+) -> Vec<NormalizedMatch> {
     sessions_to_matches(
         e,
         "WEC",
         WEC_ID_BASE,
         wec_venue_tz(&e.location.country.two_code),
-        SignedDuration::from_hours(8),
-        true,
         now,
+        confirmation.max(LIVE_CONFIRMATION),
+        previous,
     )
 }
 
@@ -624,13 +744,28 @@ pub async fn fetch_wec(
     key: &str,
     year: i32,
 ) -> Result<Vec<NormalizedMatch>, reqwest::Error> {
+    fetch_wec_with_previous(client, key, year, &[]).await
+}
+
+pub(crate) async fn fetch_wec_with_previous(
+    client: &reqwest::Client,
+    key: &str,
+    year: i32,
+    previous: &[NormalizedMatch],
+) -> Result<Vec<NormalizedMatch>, reqwest::Error> {
+    // A long race can outlast the main loop's fast window. Its live
+    // confirmation must survive an ordinary idle tick.
+    let cfg = crate::config::config();
+    let confirmation =
+        SignedDuration::try_from(cfg.idle_poll.saturating_add(cfg.ocblacktop_live_poll))
+            .unwrap_or(SignedDuration::MAX);
     let url = format!("{BASE}/wec/events?year={year}&limit=100");
     let resp: EventsResp = get(client, key, &url).await?;
     let now = Timestamp::now();
     Ok(resp
         .data
         .iter()
-        .flat_map(|e| event_to_matches(e, now))
+        .flat_map(|e| event_to_matches(e, now, confirmation, previous))
         .collect())
 }
 
@@ -684,6 +819,15 @@ pub async fn fetch_motogp(
     key: &str,
     year: i32,
 ) -> Result<Vec<NormalizedMatch>, reqwest::Error> {
+    fetch_motogp_with_previous(client, key, year, &[]).await
+}
+
+pub(crate) async fn fetch_motogp_with_previous(
+    client: &reqwest::Client,
+    key: &str,
+    year: i32,
+    previous: &[NormalizedMatch],
+) -> Result<Vec<NormalizedMatch>, reqwest::Error> {
     let url = format!("{BASE}/moto-gp/events?year={year}&limit=100");
     let resp: EventsResp = get(client, key, &url).await?;
     let now = Timestamp::now();
@@ -696,9 +840,9 @@ pub async fn fetch_motogp(
                 "MotoGP",
                 MOTOGP_ID_BASE,
                 motogp_venue_tz(&e.location.country.two_code),
-                SignedDuration::from_hours(2),
-                true,
                 now,
+                LIVE_CONFIRMATION,
+                previous,
             )
         })
         .collect())
@@ -1135,6 +1279,375 @@ async fn get<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
 
+    const SESSION_SERIES: [(&str, i64); 2] = [("MotoGP", MOTOGP_ID_BASE), ("WEC", WEC_ID_BASE)];
+
+    fn unpublished_round() -> Event {
+        serde_json::from_value(serde_json::json!({
+            "id": "round", "name": "Example round", "dateStart": "2026-06-30",
+            "dateEnd": "2026-06-30", "status": "scheduled",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn legacy_ocb_placeholder_has_no_timed_expiry() {
+        let e = unpublished_round();
+        let noon = "2026-06-30T12:00:00Z".parse::<Timestamp>().unwrap();
+        let evening = "2026-06-30T22:00:00Z".parse::<Timestamp>().unwrap();
+        for (league, base) in SESSION_SERIES {
+            let legacy = motorsport_match(
+                session_match_id(base, &e.id, None),
+                league,
+                "Race",
+                &e.name,
+                2026,
+                noon,
+                MatchStatus::Live,
+                &e.location,
+            );
+            assert_eq!(estimated_end(&legacy), None, "{league}");
+            assert_eq!(
+                crate::cache::effective_status(&legacy, evening),
+                MatchStatus::Live,
+                "{league}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_ocb_placeholder_is_rebuilt_after_sqlite_reload() {
+        let e = unpublished_round();
+        let morning = "2026-06-30T11:00:00Z".parse::<Timestamp>().unwrap();
+        let evening = "2026-06-30T22:00:00Z".parse::<Timestamp>().unwrap();
+        for (league, base) in SESSION_SERIES {
+            let rows = |now, previous: &[NormalizedMatch]| {
+                sessions_to_matches(&e, league, base, None, now, LIVE_CONFIRMATION, previous)
+            };
+            let mut initial = rows(morning, &[]);
+            assert_eq!(initial.len(), 1, "{league}");
+            assert!(initial[0].date_only, "{league}");
+            assert_eq!(initial[0].begin_at, "2026-06-30T12:00:00Z".parse().unwrap());
+            assert_eq!(initial[0].status, MatchStatus::Upcoming, "{league}");
+
+            // Before #44, this placeholder was written without the date-only flag.
+            initial[0].date_only = false;
+            let mut conn = crate::store::open(":memory:").unwrap();
+            crate::store::upsert_and_prune(&mut conn, &initial, morning.as_millisecond(), 0, &[])
+                .unwrap();
+            let saved = crate::store::load_all(&conn).unwrap();
+            assert!(!saved[0].date_only, "{league}");
+
+            let refreshed = rows(evening, &saved);
+            assert_eq!(refreshed.len(), 1, "{league}");
+            assert!(refreshed[0].date_only, "{league}");
+            assert_eq!(refreshed[0].status, MatchStatus::Live, "{league}");
+            assert_eq!(refreshed[0].id, saved[0].id, "{league}");
+            assert_eq!(refreshed[0].begin_at, saved[0].begin_at, "{league}");
+            assert_eq!(refreshed[0].motor_live_until, None, "{league}");
+        }
+    }
+
+    #[test]
+    fn genuine_noon_race_retains_each_kind_of_timing_evidence() {
+        let mut timed = unpublished_round();
+        timed.schedule = serde_json::from_value(serde_json::json!([{
+            "id": "race-1", "type": "race", "startTime": "2026-06-30T12:00:00Z", "status": "live",
+        }]))
+        .unwrap();
+        let now = "2026-06-30T13:00:00Z".parse::<Timestamp>().unwrap();
+        for (league, base) in SESSION_SERIES {
+            let rows = |e: &Event, previous: &[NormalizedMatch]| {
+                sessions_to_matches(
+                    e,
+                    league,
+                    base,
+                    Some("Europe/Paris"),
+                    now,
+                    LIVE_CONFIRMATION,
+                    previous,
+                )
+            };
+            let race = &rows(&timed, &[])[0];
+            for (field, saved) in [
+                (
+                    "cutoff",
+                    NormalizedMatch {
+                        motor_result_ref: None,
+                        venue_tz: None,
+                        ..race.clone()
+                    },
+                ),
+                (
+                    "result reference",
+                    NormalizedMatch {
+                        motor_live_until: None,
+                        venue_tz: None,
+                        ..race.clone()
+                    },
+                ),
+                (
+                    "venue time zone",
+                    NormalizedMatch {
+                        motor_live_until: None,
+                        motor_result_ref: None,
+                        ..race.clone()
+                    },
+                ),
+            ] {
+                let refreshed = rows(&unpublished_round(), std::slice::from_ref(&saved));
+                let preserved = &refreshed[0];
+                assert!(!preserved.date_only, "{league}: {field}");
+                assert_eq!(preserved.begin_at, race.begin_at, "{league}: {field}");
+                assert_eq!(
+                    estimated_end(preserved),
+                    race.motor_live_until,
+                    "{league}: {field}"
+                );
+                assert_eq!(
+                    preserved.motor_live_until, saved.motor_live_until,
+                    "{league}: {field}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_event_keeps_the_timed_race_from_the_saved_calendar() {
+        let now = "2026-06-30T18:00:00Z".parse::<Timestamp>().unwrap();
+        let event = |status, schedule| {
+            serde_json::from_value::<Event>(serde_json::json!({
+                "id": "round", "name": "Example round", "dateStart": "2026-06-30",
+                "dateEnd": "2026-06-30", "status": status, "schedule": schedule,
+            }))
+            .unwrap()
+        };
+        let timed = |start: &str| {
+            serde_json::json!([{
+                "id": "race", "type": "race", "name": "Grand Prix", "startTime": start
+            }])
+        };
+        for (league, id_base, end) in [
+            ("MotoGP", MOTOGP_ID_BASE, "2026-06-30T17:00:00Z"),
+            ("WEC", WEC_ID_BASE, "2026-06-30T23:00:00Z"),
+        ] {
+            let rows = |event: &Event, previous: &[NormalizedMatch]| {
+                sessions_to_matches(
+                    event,
+                    league,
+                    id_base,
+                    Some("Europe/Paris"),
+                    now,
+                    LIVE_CONFIRMATION,
+                    previous,
+                )
+            };
+            let begin = "2026-06-30T15:00:00Z".parse::<Timestamp>().unwrap();
+            let initial = rows(&event("scheduled", timed("2026-06-30T15:00:00Z")), &[]);
+            let mut conn = crate::store::open(":memory:").unwrap();
+            crate::store::upsert_and_prune(&mut conn, &initial, now.as_millisecond(), 0, &[])
+                .unwrap();
+            let previous = crate::store::load_all(&conn).unwrap();
+
+            let incomplete = event(
+                "live",
+                serde_json::json!([{"type": "sprint", "name": "Race", "status": "canceled"}]),
+            );
+            let first = rows(&incomplete, &[]);
+            assert!(first[0].date_only, "{league}");
+            assert_eq!(first[0].status, MatchStatus::Live, "{league}");
+
+            let kept = rows(&incomplete, &previous);
+            assert_eq!(kept[0].begin_at, begin, "{league}");
+            assert_eq!(kept[0].status, previous[0].status, "{league}");
+            assert!(!kept[0].date_only, "{league}");
+            let cutoff = end.parse().unwrap();
+            assert_eq!(kept[0].motor_live_until, Some(cutoff), "{league}");
+            assert_eq!(
+                kept[0].venue_tz.as_deref(),
+                Some("Europe/Paris"),
+                "{league}"
+            );
+            assert_eq!(
+                kept[0].motor_result_ref.as_ref().unwrap().session_id,
+                "race"
+            );
+            assert_eq!(
+                crate::cache::effective_status(&kept[0], cutoff),
+                MatchStatus::Finished,
+                "{league}"
+            );
+
+            for (api, status) in [
+                ("completed", MatchStatus::Finished),
+                ("canceled", MatchStatus::Canceled),
+            ] {
+                let terminal = rows(&event(api, serde_json::json!([])), &previous);
+                assert_eq!(terminal[0].begin_at, begin, "{league}");
+                assert_eq!(terminal[0].status, status, "{league}");
+            }
+            let updated = rows(
+                &event("scheduled", timed("2026-06-30T19:00:00Z")),
+                &previous,
+            );
+            assert_eq!(
+                updated[0].begin_at,
+                "2026-06-30T19:00:00Z".parse().unwrap(),
+                "{league}"
+            );
+            assert_eq!(updated[0].status, MatchStatus::Upcoming, "{league}");
+        }
+    }
+
+    fn assert_untimed_race_updates_saved_status(
+        league: &str,
+        id_base: i64,
+        race_report: &serde_json::Value,
+        expected: MatchStatus,
+        conflicting_event_status: &str,
+    ) {
+        let now = "2026-06-30T23:30:00Z".parse::<Timestamp>().unwrap();
+        let event = |status, schedule| {
+            serde_json::from_value::<Event>(serde_json::json!({
+                "id": "round", "name": "Example round", "dateStart": "2026-06-30",
+                "status": status, "schedule": schedule,
+            }))
+            .unwrap()
+        };
+        let rows = |event: &Event, now, previous: &[NormalizedMatch]| {
+            sessions_to_matches(
+                event,
+                league,
+                id_base,
+                None,
+                now,
+                LIVE_CONFIRMATION,
+                previous,
+            )
+        };
+        let initial = rows(
+            &event(
+                "live",
+                serde_json::json!([{
+                    "id": "saved-race", "type": "race", "startTime": "2026-06-30T15:00:00Z",
+                    "status": "live",
+                }]),
+            ),
+            now,
+            &[],
+        );
+        let mut conn = crate::store::open(":memory:").unwrap();
+        crate::store::upsert_and_prune(&mut conn, &initial, now.as_millisecond(), 0, &[]).unwrap();
+        let previous = crate::store::load_all(&conn).unwrap();
+        let saved = &previous[0];
+        assert_eq!(saved.status, MatchStatus::Live);
+
+        for event_status in ["live", conflicting_event_status] {
+            let updated = rows(
+                &event(event_status, serde_json::json!([race_report])),
+                now + SignedDuration::from_mins(10),
+                &previous,
+            );
+            assert_eq!(updated.len(), 1);
+            let race = &updated[0];
+            assert_eq!(race.status, expected, "{event_status}");
+            assert_eq!(race.id, saved.id);
+            assert_eq!(race.begin_at, saved.begin_at);
+            assert_eq!(race.motor_live_until, saved.motor_live_until);
+            assert!(!race.date_only);
+        }
+    }
+
+    #[test]
+    fn motogp_cancellation_without_a_start_updates_the_saved_race() {
+        assert_untimed_race_updates_saved_status(
+            "MotoGP",
+            MOTOGP_ID_BASE,
+            &serde_json::json!({"id": "changed-race", "type": "RACE", "status": "canceled"}),
+            MatchStatus::Canceled,
+            "completed",
+        );
+    }
+
+    #[test]
+    fn wec_completion_with_an_invalid_start_updates_the_saved_race() {
+        assert_untimed_race_updates_saved_status(
+            "WEC",
+            WEC_ID_BASE,
+            &serde_json::json!({"type": "race", "startTime": "TBD", "status": "completed"}),
+            MatchStatus::Finished,
+            "canceled",
+        );
+    }
+
+    #[test]
+    fn timed_wec_sessions_use_exclusive_cutoffs_by_event_and_kind() {
+        let start = "2026-06-30T12:30:00Z";
+        for (event, kind, label, cutoff) in [
+            (
+                "24 Hours of Le Mans",
+                "race",
+                "Race",
+                "2026-07-01T12:30:00Z",
+            ),
+            (
+                "Lone Star Le Mans",
+                "race",
+                "Lone Star Le Mans",
+                "2026-06-30T20:30:00Z",
+            ),
+            (
+                "24 Hours of Le Mans",
+                "practice",
+                "Free Practice",
+                "2026-06-30T14:30:00Z",
+            ),
+        ] {
+            let e: Event = serde_json::from_value(serde_json::json!({
+                "id": "wec", "name": event,
+                "schedule": [{"id": "session", "name": label, "type": kind,
+                              "startTime": start, "status": "scheduled"}],
+            }))
+            .unwrap();
+            let cutoff = cutoff.parse::<Timestamp>().unwrap();
+            let running = event_to_matches(
+                &e,
+                cutoff - SignedDuration::from_secs(1),
+                LIVE_CONFIRMATION,
+                &[],
+            );
+            assert_eq!(running[0].status, MatchStatus::Live, "{event}: {label}");
+            let ended = event_to_matches(&e, cutoff, LIVE_CONFIRMATION, &[]);
+            assert_eq!(ended[0].status, MatchStatus::Finished, "{event}: {label}");
+            assert_eq!(ended[0].motor_live_until, Some(cutoff));
+            assert_eq!(estimated_end(&ended[0]), Some(cutoff));
+            let mut legacy = ended.into_iter().next().unwrap();
+            legacy.motor_live_until = None;
+            legacy.motor_result_ref = None;
+            assert_eq!(estimated_end(&legacy), Some(cutoff), "{event}: {label}");
+        }
+    }
+
+    #[test]
+    fn wec_confirms_live_ten_hours_in_and_preserves_terminal_reports() {
+        let now = "2026-06-30T22:30:00Z".parse::<Timestamp>().unwrap();
+        for (api, status, cutoff) in [
+            ("ongoing", MatchStatus::Live, "2026-06-30T22:55:00Z"),
+            ("scheduled", MatchStatus::Finished, "2026-06-30T20:30:00Z"),
+            ("completed", MatchStatus::Finished, "2026-06-30T20:30:00Z"),
+            ("postponed", MatchStatus::Canceled, "2026-06-30T20:30:00Z"),
+        ] {
+            let e: Event = serde_json::from_value(serde_json::json!({
+                "id": "wec", "name": "Endurance round",
+                "schedule": [{"id": "race", "type": "race",
+                              "startTime": "2026-06-30T12:30:00Z", "status": api}],
+            }))
+            .unwrap();
+            let rows = event_to_matches(&e, now, SignedDuration::from_mins(25), &[]);
+            assert_eq!(rows[0].status, status);
+            assert_eq!(rows[0].motor_live_until, Some(cutoff.parse().unwrap()));
+        }
+    }
+
     #[test]
     fn parses_wrc_rallies() {
         let json = r#"{"data":[
@@ -1163,6 +1676,7 @@ mod tests {
         // no venue tz (there's no session time to localise).
         assert_eq!(mc.begin_at.to_string(), "2026-01-22T12:00:00Z");
         assert!(mc.date_only);
+        assert_eq!(mc.motor_live_until, None);
         assert_eq!(mc.venue_tz, None);
         assert_eq!(mc.status, MatchStatus::Upcoming);
         assert_eq!(mc.team_a_logo, "https://flagcdn.com/mc.svg");
@@ -1220,6 +1734,10 @@ mod tests {
             .find(|m| m.team_a.label == "SS2 Bauxites")
             .unwrap();
         assert_eq!(ss2.status, MatchStatus::Live);
+        assert_eq!(
+            ss2.motor_live_until,
+            Some("2026-06-26T06:45:00Z".parse().unwrap())
+        );
         // The power stage rides in as its own row, labelled so the schedule can flag
         // the day, and still upcoming.
         let ps = ms
@@ -1310,7 +1828,7 @@ mod tests {
         let ms: Vec<NormalizedMatch> = resp
             .data
             .iter()
-            .flat_map(|e| event_to_matches(e, now))
+            .flat_map(|e| event_to_matches(e, now, LIVE_CONFIRMATION, &[]))
             .collect();
         // One row per session, all under the same season-qualified series.
         assert_eq!(ms.len(), 3);
@@ -1351,7 +1869,7 @@ mod tests {
         let ms: Vec<NormalizedMatch> = resp
             .data
             .iter()
-            .flat_map(|e| event_to_matches(e, now))
+            .flat_map(|e| event_to_matches(e, now, LIVE_CONFIRMATION, &[]))
             .collect();
         // A single placeholder, anchored at noon UTC (right day for any viewer),
         // labelled as the race-to-come, with no venue tz → the view shows no clock.
@@ -1475,9 +1993,9 @@ mod tests {
                     "MotoGP",
                     MOTOGP_ID_BASE,
                     motogp_venue_tz("ES"),
-                    SignedDuration::from_hours(2),
-                    true,
                     now,
+                    LIVE_CONFIRMATION,
+                    &[],
                 )
             })
             .collect();
@@ -1497,6 +2015,10 @@ mod tests {
         // free practice doesn't.
         let race = ms.iter().find(|m| m.team_a.label == "Race").unwrap();
         let rref = race.motor_result_ref.as_ref().unwrap();
+        assert_eq!(
+            race.motor_live_until,
+            Some("2026-11-29T15:00:00Z".parse().unwrap())
+        );
         assert_eq!(
             (
                 rref.series.as_str(),

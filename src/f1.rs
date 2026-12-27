@@ -7,6 +7,7 @@
 
 use crate::feed::{NormalizedMatch, NormalizedTeam};
 use crate::http::USER_AGENT;
+use crate::openf1::{self, Timetable};
 use crate::types::{F1Result, F1ResultRow, F1StandingRow, F1Standings, MatchStatus, Sport};
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
@@ -263,7 +264,16 @@ fn sessions(r: &RawRace) -> Vec<Session> {
     out
 }
 
-fn to_matches(r: &RawRace, now: Timestamp) -> Vec<NormalizedMatch> {
+pub(crate) const SEASON_ID_FACTOR: i64 = 100_000;
+
+pub(crate) fn estimated_end(m: &NormalizedMatch) -> Timestamp {
+    let hours = if m.team_a.label == "Race" { 3 } else { 1 };
+    m.begin_at
+        .checked_add(SignedDuration::from_hours(hours))
+        .unwrap_or(Timestamp::MAX)
+}
+
+fn to_matches(r: &RawRace, now: Timestamp, timetable: Option<&Timetable>) -> Vec<NormalizedMatch> {
     let season: i64 = r.season.parse().unwrap_or(0);
     let round: i64 = r.round.parse().unwrap_or(0);
     // The circuit's local timezone, so the row's time is clickable to show the
@@ -273,20 +283,13 @@ fn to_matches(r: &RawRace, now: Timestamp) -> Vec<NormalizedMatch> {
         .into_iter()
         .filter_map(|s| {
             let begin_at = parse_dt(&s.date, s.time.as_deref())?;
-            // No live feed; a session is "done" a few hours after it starts
-            // (race ~2h, others ~1h). The view layer shows it as live in between.
-            let status = if begin_at + SignedDuration::from_hours(3) < now {
-                MatchStatus::Finished
-            } else {
-                MatchStatus::Upcoming
-            };
             let mut m = NormalizedMatch::team_sport(
                 // Stable, collision-free id from (season, round, session order).
-                season * 100_000 + round * 100 + s.ord,
+                season * SEASON_ID_FACTOR + round * 100 + s.ord,
                 Sport::Motorsport,
                 "F1",
                 begin_at,
-                status,
+                MatchStatus::Upcoming,
                 // Single-entity: the one label is the session; no opponent.
                 NormalizedTeam {
                     label: s.label.to_string(),
@@ -301,6 +304,14 @@ fn to_matches(r: &RawRace, now: Timestamp) -> Vec<NormalizedMatch> {
                     score: None,
                 },
             );
+            if s.time.is_some() {
+                let scheduled_end = timetable.and_then(|t| t.end(s.label, begin_at));
+                m.motor_live_until = Some(scheduled_end.unwrap_or_else(|| estimated_end(&m)));
+                m.status = crate::cache::effective_status(&m, now);
+            } else if now.duration_since(begin_at) > SignedDuration::from_hours(3) {
+                // Untimed rows keep the old midnight anchor and fetch heuristic.
+                m.status = MatchStatus::Finished;
+            }
             // The Grand Prix is the event, qualified by season so each year's
             // edition is distinct (e.g. "Austrian Grand Prix 2026") — the same GP
             // recurs annually and must not collide across seasons.
@@ -317,7 +328,7 @@ fn to_matches(r: &RawRace, now: Timestamp) -> Vec<NormalizedMatch> {
 }
 
 /// Fetch the season's calendar and expand every Grand Prix into its sessions.
-/// One keyless request; Jolpica is rate-limited, so the poller caches the result.
+/// One keyless request to Jolpica, supplemented by cached OpenF1 session ends.
 ///
 /// # Errors
 ///
@@ -328,21 +339,26 @@ pub async fn fetch_schedule(
     season: i32,
 ) -> Result<Vec<NormalizedMatch>, reqwest::Error> {
     let url = format!("{BASE}/{season}.json?limit=100");
-    let resp: Resp = client
-        .get(&url)
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let schedule = async {
+        client
+            .get(&url)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Resp>()
+            .await
+    };
+    let (resp, timetable) = tokio::try_join!(schedule, async {
+        Ok(openf1::timetable(client, season).await)
+    })?;
     let now = Timestamp::now();
     Ok(resp
         .data
         .race_table
         .races
         .iter()
-        .flat_map(|r| to_matches(r, now))
+        .flat_map(|r| to_matches(r, now, timetable.as_deref()))
         .collect())
 }
 
@@ -774,6 +790,162 @@ pub async fn fetch_standings(client: &reqwest::Client, season: i64, round: i64) 
 mod tests {
     use super::*;
 
+    const SPRINT_WEEKEND: &str = r#"{"season":"2026","round":"4","raceName":"Miami Grand Prix",
+        "date":"2026-05-03","time":"20:00:00Z",
+        "FirstPractice":{"date":"2026-05-01","time":"16:00:00Z"},
+        "SprintQualifying":{"date":"2026-05-01","time":"20:30:00Z"}}"#;
+
+    #[test]
+    fn schedule_preserves_the_strict_three_hour_rule_for_an_untimed_practice() {
+        let race: RawRace = serde_json::from_str(
+            r#"{"season":"2026","round":"4","raceName":"Miami Grand Prix",
+            "date":"2026-05-03","time":"20:00:00Z","FirstPractice":{"date":"2026-05-01"}}"#,
+        )
+        .unwrap();
+        let timetable = serde_json::from_str(
+            r#"[{"session_name":"Practice 1","date_start":"2026-05-01T00:00:00Z","date_end":"2026-05-01T01:30:00Z"}]"#,
+        )
+        .unwrap();
+        for (now, status) in [
+            ("2026-05-01T01:00:00Z", MatchStatus::Upcoming),
+            ("2026-05-01T03:00:00Z", MatchStatus::Upcoming),
+            ("2026-05-01T03:00:01Z", MatchStatus::Finished),
+        ] {
+            let rows = to_matches(&race, now.parse().unwrap(), Some(&timetable));
+            assert_eq!(rows[0].status, status, "{now}");
+            assert_eq!(rows[0].begin_at, "2026-05-01T00:00:00Z".parse().unwrap());
+            assert_eq!(rows[0].motor_live_until, None);
+            assert!(!rows[0].date_only);
+        }
+    }
+
+    #[test]
+    fn schedule_keeps_a_cutoff_for_a_practice_explicitly_timed_at_midnight() {
+        let race: RawRace = serde_json::from_str(
+            r#"{"season":"2026","round":"4","raceName":"Miami Grand Prix",
+            "date":"2026-05-03","time":"20:00:00Z",
+            "FirstPractice":{"date":"2026-05-01","time":"00:00:00Z"}}"#,
+        )
+        .unwrap();
+        let live = to_matches(&race, "2026-05-01T00:59:59Z".parse().unwrap(), None);
+        let cutoff = "2026-05-01T01:00:00Z".parse().unwrap();
+        assert_eq!(live[0].status, MatchStatus::Live);
+        assert_eq!(live[0].motor_live_until, Some(cutoff));
+        assert_eq!(
+            crate::cache::effective_status(&live[0], cutoff),
+            MatchStatus::Finished
+        );
+    }
+
+    #[test]
+    fn schedule_uses_one_hour_for_practice_and_three_for_races_without_a_timetable() {
+        let race: RawRace = serde_json::from_str(SPRINT_WEEKEND).unwrap();
+        for (index, between, cutoff) in [
+            (0, "2026-05-01T16:59:59Z", "2026-05-01T17:00:00Z"),
+            (2, "2026-05-03T22:59:59Z", "2026-05-03T23:00:00Z"),
+        ] {
+            let cutoff = cutoff.parse().unwrap();
+            let live = to_matches(&race, between.parse().unwrap(), None);
+            assert_eq!(live[index].status, MatchStatus::Live);
+            assert_eq!(live[index].motor_live_until, Some(cutoff));
+            assert_eq!(
+                to_matches(&race, cutoff, None)[index].status,
+                MatchStatus::Finished
+            );
+        }
+    }
+
+    #[test]
+    fn schedule_uses_exact_timetable_ends_for_practice_and_sprint_qualifying() {
+        let race: RawRace = serde_json::from_str(SPRINT_WEEKEND).unwrap();
+        let timetable = serde_json::from_str(
+            r#"[
+            {"session_name":"Practice 1","date_start":"2026-05-01T16:00:00+00:00","date_end":"2026-05-01T17:30:00+00:00"},
+            {"session_name":"Sprint Qualifying","date_start":"2026-05-01T20:30:00+00:00","date_end":"2026-05-01T21:14:00+00:00"}
+            ]"#,
+        )
+        .unwrap();
+        for (index, start, between, cutoff) in [
+            (
+                0,
+                "2026-05-01T16:00:00Z",
+                "2026-05-01T17:29:59Z",
+                "2026-05-01T17:30:00Z",
+            ),
+            (
+                1,
+                "2026-05-01T20:30:00Z",
+                "2026-05-01T21:13:59Z",
+                "2026-05-01T21:14:00Z",
+            ),
+        ] {
+            let cutoff = cutoff.parse().unwrap();
+            let live = to_matches(&race, between.parse().unwrap(), Some(&timetable));
+            assert_eq!(live[index].begin_at, start.parse().unwrap());
+            assert_eq!(live[index].motor_live_until, Some(cutoff));
+            assert_eq!(live[index].status, MatchStatus::Live);
+            assert_eq!(
+                to_matches(&race, cutoff, Some(&timetable))[index].status,
+                MatchStatus::Finished
+            );
+        }
+    }
+
+    #[test]
+    fn schedule_ignores_ambiguous_mismatched_or_invalid_timetable_ends() {
+        let race: RawRace = serde_json::from_str(SPRINT_WEEKEND).unwrap();
+        let valid = serde_json::json!({
+            "session_name": "Practice 1",
+            "date_start": "2026-05-01T16:00:00Z",
+            "date_end": "2026-05-01T17:30:00Z",
+        });
+        let mut invalid_end = valid.clone();
+        invalid_end["date_end"] = serde_json::json!("bad date");
+        let mut cases = vec![
+            vec![valid.clone(), valid.clone()],
+            vec![valid.clone(), invalid_end],
+        ];
+        for (field, value) in [
+            ("date_start", "2026-05-01T16:01:00Z"),
+            ("session_name", "Practice 2"),
+            ("date_end", "2026-05-01T16:00:00Z"),
+            ("date_end", "2026-05-01T15:59:59Z"),
+            ("date_end", "2026-05-02T17:30:00Z"),
+            ("date_end", "bad date"),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value.into();
+            cases.push(vec![invalid]);
+        }
+        let mut missing_end = valid.clone();
+        missing_end.as_object_mut().unwrap().remove("date_end");
+        cases.push(vec![missing_end]);
+        let cutoff = "2026-05-01T17:00:00Z".parse().unwrap();
+        for sessions in cases {
+            let timetable = serde_json::from_value(serde_json::json!(sessions)).unwrap();
+            let rows = to_matches(&race, cutoff, Some(&timetable));
+            assert_eq!(
+                rows[0].begin_at,
+                "2026-05-01T16:00:00Z".parse().unwrap(),
+                "{sessions:?}"
+            );
+            assert_eq!(rows[0].motor_live_until, Some(cutoff), "{sessions:?}");
+            assert_eq!(rows[0].status, MatchStatus::Finished, "{sessions:?}");
+        }
+    }
+
+    #[test]
+    fn schedule_keeps_a_persisted_end_during_a_cold_timetable_outage() {
+        let race: RawRace = serde_json::from_str(SPRINT_WEEKEND).unwrap();
+        let cutoff = "2026-05-01T17:30:00Z".parse().unwrap();
+        let mut previous = to_matches(&race, "2026-05-01T15:00:00Z".parse().unwrap(), None);
+        previous[0].motor_live_until = Some(cutoff);
+        let prior = Timetable::from_matches(&previous, 2026);
+        let rows = to_matches(&race, "2026-05-01T17:29:59Z".parse().unwrap(), Some(&prior));
+        assert_eq!(rows[0].motor_live_until, Some(cutoff));
+        assert_eq!(rows[0].status, MatchStatus::Live);
+    }
+
     #[test]
     fn expands_a_weekend_into_sessions() {
         // A regular (non-sprint) weekend: 3 practices, qualifying, race.
@@ -793,7 +965,7 @@ mod tests {
             .race_table
             .races
             .iter()
-            .flat_map(|r| to_matches(r, now))
+            .flat_map(|r| to_matches(r, now, None))
             .collect();
         // FP1, FP2, FP3, Qualifying, Race — no sprint sessions this weekend.
         assert_eq!(ms.len(), 5);
@@ -844,7 +1016,7 @@ mod tests {
             .race_table
             .races
             .iter()
-            .flat_map(|r| to_matches(r, now))
+            .flat_map(|r| to_matches(r, now, None))
             .collect();
         let labels: Vec<&str> = ms.iter().map(|m| m.team_a.label.as_str()).collect();
         assert_eq!(

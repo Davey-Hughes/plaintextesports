@@ -285,6 +285,7 @@ fn normalize(sport: Sport, raw: &RawMatch) -> Option<NormalizedMatch> {
         mlb_series: None,
         // Motorsport result refs are a WRC/MotoGP concept.
         motor_result_ref: None,
+        motor_live_until: None,
         live_detail: String::new(),
         date_only: false,
     })

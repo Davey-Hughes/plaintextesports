@@ -124,6 +124,7 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
             -- MotoGP rows, so a finished stage's results survive a restart without
             -- waiting for the next (infrequent) ocblacktop fetch. NULL otherwise.
             motor_ref    TEXT,
+            motor_live_until_ms INTEGER,
             -- 1 when begin_at_ms is only a date's nominal noon, not a real time.
             date_only    INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (id, sport)
@@ -247,6 +248,10 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN team_a_logo TEXT", []);
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN team_b_logo TEXT", []);
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN motor_ref TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE matches ADD COLUMN motor_live_until_ms INTEGER",
+        [],
+    );
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN league_slug TEXT", []);
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN series_slug TEXT", []);
     let _ = conn.execute("ALTER TABLE matches ADD COLUMN tournament_slug TEXT", []);
@@ -525,6 +530,9 @@ fn row_to_match(row: &rusqlite::Row) -> rusqlite::Result<Option<NormalizedMatch>
             .get::<_, Option<String>>("motor_ref")?
             .as_deref()
             .and_then(MotorResultRef::from_db),
+        motor_live_until: row
+            .get::<_, Option<i64>>("motor_live_until_ms")?
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok()),
         live_detail: String::new(),
         date_only: row.get::<_, i64>("date_only")? != 0,
     }))
@@ -609,8 +617,8 @@ pub fn upsert_and_prune(
                  league_url, tournament_id, series_name, team_a_name, team_b_name, venue_tz,
                  venue_name, venue_location, team_a_logo, team_b_logo,
                  team_a_abbrev, team_b_abbrev, motor_ref,
-                 league_slug, series_slug, tournament_slug, date_only)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+                 league_slug, series_slug, tournament_slug, date_only, motor_live_until_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
              ON CONFLICT(id, sport) DO UPDATE SET
                 league=excluded.league, tier=excluded.tier,
                 begin_at_ms=excluded.begin_at_ms, status=excluded.status,
@@ -626,7 +634,8 @@ pub fn upsert_and_prune(
                 team_a_abbrev=excluded.team_a_abbrev, team_b_abbrev=excluded.team_b_abbrev,
                 motor_ref=excluded.motor_ref,
                 league_slug=excluded.league_slug, series_slug=excluded.series_slug,
-                tournament_slug=excluded.tournament_slug, date_only=excluded.date_only",
+                 tournament_slug=excluded.tournament_slug, date_only=excluded.date_only,
+                 motor_live_until_ms=excluded.motor_live_until_ms",
         )?;
         for m in matches {
             up.execute(params![
@@ -659,6 +668,7 @@ pub fn upsert_and_prune(
                 m.series_slug,
                 m.tournament_slug,
                 m.date_only,
+                m.motor_live_until.map(Timestamp::as_millisecond),
             ])?;
         }
         // Fully-enumerated feeds (the WRC season feed returns every rally each
@@ -1844,6 +1854,7 @@ mod tests {
             streams: Vec::new(),
             mlb_series: None,
             motor_result_ref: None,
+            motor_live_until: None,
             live_detail: String::new(),
             date_only: false,
             league_slug: Some("league-of-legends-lck".into()),
@@ -1888,6 +1899,75 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].status, MatchStatus::Finished);
         assert_eq!(all[0].team_a.score, Some(2));
+    }
+
+    #[test]
+    fn legacy_match_loads_without_a_motorsport_cutoff() {
+        struct TempDb(std::path::PathBuf);
+        impl Drop for TempDb {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let path = TempDb(std::env::temp_dir().join(format!(
+            "pte_motor_live_until_migration_{}_{}.sqlite",
+            std::process::id(),
+            Timestamp::now().as_millisecond()
+        )));
+        {
+            let conn = Connection::open(&path.0).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE matches (
+                    id INTEGER NOT NULL, sport TEXT NOT NULL, league TEXT NOT NULL,
+                    tier TEXT NOT NULL, begin_at_ms INTEGER NOT NULL, status TEXT NOT NULL,
+                    best_of INTEGER, team_a_label TEXT NOT NULL, team_a_score INTEGER,
+                    team_b_label TEXT NOT NULL, team_b_score INTEGER, stream_url TEXT,
+                    date_only INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, sport)
+                 );
+                 INSERT INTO matches
+                    (id, sport, league, tier, begin_at_ms, status, team_a_label, team_b_label)
+                 VALUES (7, 'motorsport', 'F1', 'S', 1787486400000, 'live', 'Race', '');",
+            )
+            .unwrap();
+        }
+        let conn = open(path.0.to_str().unwrap()).unwrap();
+        let loaded = load_all(&conn).unwrap().pop().unwrap();
+        let stored_cutoff = conn.query_row(
+            "SELECT motor_live_until_ms FROM matches WHERE id = 7",
+            [],
+            |r| r.get::<_, Option<i64>>(0),
+        );
+        assert_eq!(loaded.id, 7);
+        assert_eq!(loaded.motor_live_until, None);
+        assert_eq!(stored_cutoff.unwrap(), None);
+    }
+
+    #[test]
+    fn motorsport_cutoff_round_trips_and_can_be_cleared() {
+        let mut conn = open(":memory:").unwrap();
+        let begin = "2026-08-23T12:00:00Z".parse::<Timestamp>().unwrap();
+        let end = "2026-08-23T15:00:00.123Z".parse::<Timestamp>().unwrap();
+        let mut row = sample(1, begin);
+        row.sport = Sport::Motorsport;
+        row.status = MatchStatus::Live;
+        row.motor_live_until = Some(end);
+        upsert_and_prune(
+            &mut conn,
+            std::slice::from_ref(&row),
+            begin.as_millisecond(),
+            0,
+            &[],
+        )
+        .unwrap();
+
+        let loaded = load_all(&conn).unwrap().pop().unwrap();
+        assert_eq!(loaded.motor_live_until, Some(end));
+
+        row.motor_live_until = None;
+        upsert_and_prune(&mut conn, &[row], end.as_millisecond(), 0, &[]).unwrap();
+        let loaded = load_all(&conn).unwrap().pop().unwrap();
+        assert_eq!(loaded.motor_live_until, None);
     }
 
     #[test]

@@ -2475,15 +2475,19 @@ pub fn spawn_poller() {
                         .cloned()
                         .collect::<Vec<_>>()
                 };
-                let wrc_iv = series_cadence(&rows_of("WRC"), now, live, near, idle);
-                let wec_iv = series_cadence(&rows_of("WEC"), now, live, near, idle);
-                let motogp_iv = series_cadence(&rows_of("MotoGP"), now, live, near, idle);
+                let intervals = (live, near, idle);
+                let last_attempt = |at| if ocb_initial { None } else { at };
 
                 // WRC: rallies calendar (1) + the active rally's stage timetable (1
                 // more, near/live only) — reserve 2, bill the exact count it reports.
-                if (ocb_initial || ocb_wrc_at.is_none_or(|t| now - t >= wrc_iv))
-                    && ocb_used + 2 <= cap
-                {
+                if ocb_schedule_due(
+                    &rows_of("WRC"),
+                    now,
+                    last_attempt(ocb_wrc_at),
+                    intervals,
+                    cap.saturating_sub(ocb_used),
+                    2,
+                ) {
                     match crate::ocblacktop::fetch_wrc(&client, key, year, now).await {
                         Ok((v, used)) => {
                             last_wrc = v;
@@ -2501,8 +2505,17 @@ pub fn spawn_poller() {
                     ocb_save_budget(store.as_ref(), today, ocb_used);
                 }
                 // WEC: one events request.
-                if (ocb_initial || ocb_wec_at.is_none_or(|t| now - t >= wec_iv)) && ocb_used < cap {
-                    match crate::ocblacktop::fetch_wec(&client, key, year).await {
+                if ocb_schedule_due(
+                    &rows_of("WEC"),
+                    now,
+                    last_attempt(ocb_wec_at),
+                    intervals,
+                    cap.saturating_sub(ocb_used),
+                    1,
+                ) {
+                    match crate::ocblacktop::fetch_wec_with_previous(&client, key, year, &ocb_ms)
+                        .await
+                    {
                         Ok(v) => last_wec = v,
                         Err(e) => leptos::logging::log!("WEC fetch failed: {e}"),
                     }
@@ -2512,10 +2525,17 @@ pub fn spawn_poller() {
                     ocb_save_budget(store.as_ref(), today, ocb_used);
                 }
                 // MotoGP: one events request.
-                if (ocb_initial || ocb_motogp_at.is_none_or(|t| now - t >= motogp_iv))
-                    && ocb_used < cap
-                {
-                    match crate::ocblacktop::fetch_motogp(&client, key, year).await {
+                if ocb_schedule_due(
+                    &rows_of("MotoGP"),
+                    now,
+                    last_attempt(ocb_motogp_at),
+                    intervals,
+                    cap.saturating_sub(ocb_used),
+                    1,
+                ) {
+                    match crate::ocblacktop::fetch_motogp_with_previous(&client, key, year, &ocb_ms)
+                        .await
+                    {
                         Ok(v) => last_motogp = v,
                         Err(e) => leptos::logging::log!("MotoGP fetch failed: {e}"),
                     }
@@ -2820,10 +2840,9 @@ pub fn spawn_poller() {
 /// so the two agree. Sized to cover a long Bo5.
 const LIVE_GRACE: SignedDuration = SignedDuration::from_hours(5);
 
-/// True when any match is live (started within `grace` and not finished) or
-/// starts within `lead`. Drives both the fast/slow cadence and shallow/deep
-/// fetch depth. `grace` bounds how long a match the free tier never marks
-/// "finished" keeps us in the fast path.
+/// True when a nonterminal match has started within `grace`, or a match starts
+/// within `lead`. This controls the shared loop; each series gates its own
+/// requests separately.
 fn is_active_window(
     matches: &[NormalizedMatch],
     now: Timestamp,
@@ -2883,8 +2902,7 @@ fn poll_interval(d: std::time::Duration) -> SignedDuration {
 /// poller feeds it the persisted snapshot rows for one series, so it reads right
 /// across a restart (the in-memory calendar caches are empty until a refetch).
 /// Takes anything that yields matches, not a slice, so a caller holding the
-/// snapshot can fold over it in place — this reads only `status`, `begin_at` and
-/// `date_only`, and copying every row out just to hand over a slice is waste.
+/// snapshot can fold over it in place.
 fn series_cadence<'a>(
     matches: impl IntoIterator<Item = &'a NormalizedMatch>,
     now: Timestamp,
@@ -2894,7 +2912,14 @@ fn series_cadence<'a>(
 ) -> SignedDuration {
     let mut soonest: Option<SignedDuration> = None;
     for m in matches {
-        match m.status {
+        // Timed motorsport stays on the fast tier through the start, even when
+        // its last fetch still said upcoming. Keep TFT and date-only cadence.
+        let status = if m.sport == Sport::Motorsport && !m.date_only {
+            effective_status(m, now)
+        } else {
+            m.status
+        };
+        match status {
             MatchStatus::Live => return live,
             MatchStatus::Upcoming => {
                 let until = m.begin_at - now;
@@ -2918,6 +2943,30 @@ fn series_cadence<'a>(
         Some(until) if until <= OCB_NEAR_WITHIN => near,
         _ => idle,
     }
+}
+
+fn ocb_schedule_due(
+    matches: &[NormalizedMatch],
+    now: Timestamp,
+    last_attempt: Option<Timestamp>,
+    intervals: (SignedDuration, SignedDuration, SignedDuration),
+    remaining: u64,
+    cost: u64,
+) -> bool {
+    let (live, near, idle) = intervals;
+    remaining >= cost
+        && last_attempt.is_none_or(|last| {
+            let elapsed = now - last;
+            elapsed >= series_cadence(matches, now, live, near, idle)
+                // One last fast-tier attempt after a stored live row expires.
+                // The attempt timestamp advances even on error, so a stale row
+                // can no longer trigger this branch once it has been tried.
+                || (elapsed >= live
+                    && matches.iter().any(|m| {
+                        m.status == MatchStatus::Live
+                            && motor_live_end(m).is_some_and(|end| last < end && end <= now)
+                    }))
+        })
 }
 
 /// Whether the championship standings are due a refresh. They only move after a
@@ -3664,8 +3713,17 @@ fn short_day_label(local: Date) -> String {
 
 /// Resolve the effective view status, applying the "started but not marked
 /// finished" live heuristic (the free tier has no real-time feed).
-fn effective_status(m: &NormalizedMatch, now: Timestamp) -> MatchStatus {
+pub(crate) fn effective_status(m: &NormalizedMatch, now: Timestamp) -> MatchStatus {
     match m.status {
+        MatchStatus::Upcoming | MatchStatus::Live if let Some(end) = motor_live_end(m) => {
+            if now >= end {
+                MatchStatus::Finished
+            } else if m.status == MatchStatus::Live || now >= m.begin_at {
+                MatchStatus::Live
+            } else {
+                MatchStatus::Upcoming
+            }
+        }
         MatchStatus::Upcoming if m.date_only => crate::feed::date_only_status(m.begin_at, now),
         // Started but never marked finished. The free tier has no realtime feed,
         // so treat it as live only within the grace window; past that, assume it
@@ -3680,6 +3738,28 @@ fn effective_status(m: &NormalizedMatch, now: Timestamp) -> MatchStatus {
         }
         other => other,
     }
+}
+
+fn motor_live_end(m: &NormalizedMatch) -> Option<Timestamp> {
+    if m.sport == Sport::Motorsport && !m.date_only {
+        m.motor_live_until.or_else(|| {
+            if m.league == "F1" {
+                // A missing Jolpica time was anchored at UTC midnight. An
+                // explicitly timed midnight start now has a saved cutoff.
+                (TimeZone::UTC.to_datetime(m.begin_at).time() != Time::midnight())
+                    .then(|| crate::f1::estimated_end(m))
+            } else {
+                crate::ocblacktop::estimated_end(m)
+            }
+        })
+    } else {
+        None
+    }
+}
+
+pub(crate) fn f1_saved_timetable(season: i32) -> crate::openf1::Timetable {
+    let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
+    crate::openf1::Timetable::from_matches(&snap.matches, season)
 }
 
 #[doc(hidden)]
@@ -4387,12 +4467,13 @@ pub fn matches_in_window(
         // once the day ticks over it falls out of the "today onward" window even while
         // it's on air. A date-only row is never inferred live, so only a stored live
         // status carries it. `live_from` (Some only for the homepage) admits such a
-        // match back, bounded to a short grace so a provider that leaves a match stuck
-        // `live` doesn't pin it here forever. The two bands are disjoint
+        // match back, bounded by the motorsport cutoff or a short carry-over window.
+        // The two bands are disjoint
         // (`live_from < start`), so no double-count.
         .filter(|m| {
             (m.begin_at >= start && m.begin_at < end)
-                || (live_from.is_some_and(|lf| m.begin_at >= lf && m.begin_at < start)
+                || (m.begin_at < start
+                    && live_from.is_some_and(|lf| m.begin_at >= lf || motor_live_end(m).is_some())
                     && effective_status(m, now) == MatchStatus::Live)
         })
         .map(|m| to_view(m, tz, now, hour24))
@@ -4594,8 +4675,8 @@ pub fn homepage_render(
 pub fn next_motorsport_events(snap: &Snapshot, now: Timestamp) -> Vec<&NormalizedMatch> {
     use std::collections::HashMap;
     // One pass: per league, its soonest live/upcoming row. The effective status,
-    // because a row whose refresh failed can stay `Upcoming` long after it ran and
-    // would hide the event that really is next.
+    // because a failed refresh can leave both upcoming and live rows behind and
+    // hide the event that really is next.
     let mut soonest: HashMap<&str, &NormalizedMatch> = HashMap::new();
     for m in &snap.matches {
         if m.sport != Sport::Motorsport
@@ -6166,6 +6247,7 @@ fn demo_match(
         streams: demo_streams(),
         mlb_series: None,
         motor_result_ref: None,
+        motor_live_until: None,
         live_detail: String::new(),
         date_only: false,
     }
@@ -8458,6 +8540,7 @@ mod tests {
             streams: Vec::new(),
             mlb_series: None,
             motor_result_ref: None,
+            motor_live_until: None,
             live_detail: String::new(),
             date_only: false,
         }
@@ -9567,6 +9650,164 @@ mod tests {
     const LIVE: SignedDuration = SignedDuration::from_mins(5);
     const NEAR: SignedDuration = SignedDuration::from_hours(3);
     const IDLE: SignedDuration = SignedDuration::from_hours(24);
+
+    #[test]
+    fn cadence_stays_fast_after_a_cached_motogp_race_starts() {
+        let start = "2026-06-30T12:00:00Z".parse::<Timestamp>().unwrap();
+        let mut race = ms(start, MatchStatus::Upcoming);
+        race.league = "MotoGP".into();
+        race.motor_live_until = Some("2026-06-30T14:00:00Z".parse().unwrap());
+        let rows = [race];
+        for time in ["2026-06-30T11:59:00Z", "2026-06-30T12:01:00Z"] {
+            assert_eq!(
+                series_cadence(&rows, time.parse().unwrap(), LIVE, NEAR, IDLE),
+                LIVE
+            );
+        }
+    }
+
+    #[test]
+    fn cadence_expires_a_stale_wrc_stage_at_its_estimated_end() {
+        let start = "2026-06-26T05:45:00Z".parse::<Timestamp>().unwrap();
+        let stage = ms(start, MatchStatus::Live);
+        assert_eq!(
+            series_cadence(
+                [&stage],
+                "2026-06-26T06:44:00Z".parse().unwrap(),
+                LIVE,
+                NEAR,
+                IDLE
+            ),
+            LIVE
+        );
+        let cutoff = "2026-06-26T06:45:00Z".parse().unwrap();
+        assert_eq!(series_cadence([&stage], cutoff, LIVE, NEAR, IDLE), IDLE);
+        assert_eq!(
+            to_view(&stage, &TimeZone::UTC, cutoff, true).status,
+            MatchStatus::Finished
+        );
+    }
+
+    #[test]
+    fn cadence_expires_a_real_noon_wrc_stage_but_not_a_legacy_rally_placeholder() {
+        let start = "2026-06-26T12:00:00Z".parse::<Timestamp>().unwrap();
+        let cutoff = "2026-06-26T13:00:00Z".parse::<Timestamp>().unwrap();
+        let mut row = ms(start, MatchStatus::Live);
+        for (session_id, status, interval) in [
+            ("", MatchStatus::Live, LIVE),
+            ("stage-1", MatchStatus::Finished, IDLE),
+        ] {
+            row.motor_result_ref = Some(crate::types::MotorResultRef {
+                series: "WRC".into(),
+                event_id: "rally".into(),
+                session_id: session_id.into(),
+            });
+            assert_eq!(effective_status(&row, cutoff), status, "{session_id}");
+            assert_eq!(
+                series_cadence([&row], cutoff, LIVE, NEAR, IDLE),
+                interval,
+                "{session_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn cadence_checks_a_long_wec_race_on_the_regular_idle_tick() {
+        let start = "2026-06-30T12:30:00Z".parse::<Timestamp>().unwrap();
+        let now = "2026-06-30T22:30:00Z".parse::<Timestamp>().unwrap();
+        let cutoff = "2026-06-30T22:55:00Z".parse::<Timestamp>().unwrap();
+        let mut race = motor(1, "WEC", "Endurance round", start, 0, MatchStatus::Live);
+        race.motor_live_until = Some(cutoff);
+        let rows = [race];
+        let fast = std::time::Duration::from_secs(60);
+        let idle = std::time::Duration::from_mins(20);
+        let (active, delay) = next_poll(&rows, now, fast, idle);
+        assert_eq!((active, delay), (false, idle));
+        let tick = now + poll_interval(delay);
+        assert_eq!(effective_status(&rows[0], tick), MatchStatus::Live);
+        let due = |tick, last| ocb_schedule_due(&rows, tick, Some(last), (LIVE, NEAR, IDLE), 1, 1);
+        assert!(due(tick, now));
+        // A failed tick leaves the old cutoff in place. The next regular tick
+        // gets the one final attempt, without waking the other feeds sooner.
+        let final_tick = tick + poll_interval(next_poll(&rows, tick, fast, idle).1);
+        assert!(due(final_tick, tick));
+        let following = final_tick + poll_interval(next_poll(&rows, final_tick, fast, idle).1);
+        assert!(!due(following, final_tick));
+    }
+
+    #[test]
+    fn cadence_reaches_the_final_wrc_attempt_on_a_fast_loop_tick() {
+        let start = "2026-06-26T05:45:00Z".parse::<Timestamp>().unwrap();
+        let last = "2026-06-26T06:44:00Z".parse::<Timestamp>().unwrap();
+        let cutoff = "2026-06-26T06:45:00Z".parse::<Timestamp>().unwrap();
+        let final_tick = "2026-06-26T06:49:00Z".parse::<Timestamp>().unwrap();
+        let mut stage = ms(start, MatchStatus::Live);
+        stage.motor_live_until = Some(cutoff);
+        let rows = [stage];
+        let fast = std::time::Duration::from_secs(60);
+        let idle = std::time::Duration::from_mins(20);
+        let due = |tick, last| ocb_schedule_due(&rows, tick, Some(last), (LIVE, NEAR, IDLE), 2, 2);
+
+        let mut tick = cutoff;
+        while tick < final_tick {
+            assert!(!due(tick, last));
+            let (_, delay) = next_poll(&rows, tick, fast, idle);
+            assert_eq!(delay, fast);
+            tick += poll_interval(delay);
+        }
+        assert_eq!(tick, final_tick);
+        assert!(due(tick, last));
+        let next = tick + poll_interval(next_poll(&rows, tick, fast, idle).1);
+        assert!(!due(next, tick));
+    }
+
+    #[test]
+    fn cadence_does_not_apply_motorsport_cutoffs_to_tft() {
+        let start = "2026-06-30T12:00:00Z".parse::<Timestamp>().unwrap();
+        let mut session = at(start, MatchStatus::Upcoming);
+        session.sport = Sport::Tft;
+        let active = start + SignedDuration::from_mins(1);
+        assert_eq!(series_cadence([&session], active, LIVE, NEAR, IDLE), IDLE);
+        session.status = MatchStatus::Live;
+        let late = start + SignedDuration::from_hours(10);
+        assert_eq!(series_cadence([&session], late, LIVE, NEAR, IDLE), LIVE);
+        assert_eq!(
+            to_view(&session, &TimeZone::UTC, late, true).status,
+            MatchStatus::Live
+        );
+    }
+
+    #[test]
+    fn cadence_allows_one_final_wrc_attempt_without_exceeding_the_cap() {
+        let start = "2026-06-26T05:45:00Z".parse::<Timestamp>().unwrap();
+        let before = "2026-06-26T06:40:00Z".parse::<Timestamp>().unwrap();
+        let end = "2026-06-26T06:45:00Z".parse::<Timestamp>().unwrap();
+        let mut stage = ms(start, MatchStatus::Live);
+        stage.motor_live_until = Some(end);
+        let mut conn = crate::store::open(":memory:").unwrap();
+        crate::store::upsert_and_prune(&mut conn, &[stage], before.as_millisecond(), 0, &[])
+            .unwrap();
+        let rows = crate::store::load_all(&conn).unwrap();
+        let due = |now, last, remaining, cost| {
+            ocb_schedule_due(&rows, now, Some(last), (LIVE, NEAR, IDLE), remaining, cost)
+        };
+        assert!(!due(end, before, 0, 1));
+        assert!(due(end, before, 1, 1));
+        assert!(!due(end, before, 1, 2));
+        assert_eq!(
+            to_view(&rows[0], &TimeZone::UTC, end, true).status,
+            MatchStatus::Finished
+        );
+        assert!(due(end, before, 2, 2));
+        // Failure leaves the cached row alone, and records the attempt just as
+        // success would. The next fast tick must not retry the final refresh.
+        let later = "2026-06-26T06:50:00Z".parse().unwrap();
+        assert!(!due(later, end, 2, 2));
+        assert_eq!(
+            to_view(&rows[0], &TimeZone::UTC, later, true).status,
+            MatchStatus::Finished
+        );
+    }
 
     #[test]
     fn cadence_live_when_a_session_is_running() {
@@ -10970,6 +11211,120 @@ mod tests {
             motor(2, "F1", "British GP", now, 240, MatchStatus::Upcoming),
         ];
         assert_eq!(homepage_ids(rows, now, "trad"), [(Sport::Motorsport, 2)]);
+    }
+
+    #[test]
+    fn homepage_releases_next_f1_round_after_a_late_night_legacy_practice() {
+        let start: Timestamp = "2026-11-20T07:00:00Z".parse().unwrap();
+        let tz = crate::feed::zone("America/Los_Angeles").unwrap();
+        let mut practice = motor(1, "F1", "Las Vegas GP", start, 0, MatchStatus::Upcoming);
+        practice.team_a.label = "Practice 1".into();
+        let next = motor(2, "F1", "Qatar GP", start, 168, MatchStatus::Upcoming);
+        let snap = snapshot_from(vec![practice, next], start);
+        for (now, status, id) in [
+            ("2026-11-20T07:59:59Z", MatchStatus::Live, 1),
+            ("2026-11-20T08:00:00Z", MatchStatus::Finished, 2),
+            ("2026-11-20T09:30:00Z", MatchStatus::Finished, 2),
+        ] {
+            let now = now.parse().unwrap();
+            assert_eq!(to_view(&snap.matches[0], &tz, now, true).status, status);
+            let (home, _) = homepage_rows(&snap, config(), now, "trad", &tz, true);
+            assert_eq!(home.iter().map(|m| m.id).collect::<Vec<_>>(), [id]);
+        }
+    }
+
+    #[test]
+    fn homepage_uses_the_old_live_grace_for_a_stale_f1_midnight_anchor() {
+        let start: Timestamp = "2026-05-01T00:00:00Z".parse().unwrap();
+        let mut practice = motor(1, "F1", "Miami GP", start, 0, MatchStatus::Upcoming);
+        practice.team_a.label = "Practice 1".into();
+        let mut db = crate::store::open(":memory:").unwrap();
+        crate::store::upsert_and_prune(&mut db, &[practice], start.as_millisecond(), 0, &[])
+            .unwrap();
+        let rows = crate::store::load_all(&db).unwrap();
+        for (now, status) in [
+            ("2026-05-01T04:59:59Z", MatchStatus::Live),
+            ("2026-05-01T05:00:00Z", MatchStatus::Finished),
+        ] {
+            assert_eq!(
+                to_view(&rows[0], &TimeZone::UTC, now.parse().unwrap(), true).status,
+                status
+            );
+        }
+    }
+
+    #[test]
+    fn homepage_uses_the_f1_cutoff_reloaded_from_sqlite() {
+        let start: Timestamp = "2026-11-20T07:00:00Z".parse().unwrap();
+        let cutoff = "2026-11-20T08:30:00Z".parse().unwrap();
+        let tz = crate::feed::zone("America/Los_Angeles").unwrap();
+        let mut practice = motor(1, "F1", "Las Vegas GP", start, 0, MatchStatus::Upcoming);
+        practice.team_a.label = "Practice 1".into();
+        practice.motor_live_until = Some(cutoff);
+        let next = motor(2, "F1", "Qatar GP", start, 168, MatchStatus::Upcoming);
+        let mut db = crate::store::open(":memory:").unwrap();
+        crate::store::upsert_and_prune(&mut db, &[practice, next], start.as_millisecond(), 0, &[])
+            .unwrap();
+        let snap = snapshot_from(crate::store::load_all(&db).unwrap(), start);
+        let before = "2026-11-20T08:29:59Z".parse().unwrap();
+        let home = homepage_render(&snap, config(), before, "trad", &tz, true);
+        assert_eq!(home.days[0].day_key, "2026-11-19");
+        assert_eq!(home.days[0].leagues[0].matches[0].status, MatchStatus::Live);
+        assert_eq!(
+            to_view(&snap.matches[0], &tz, cutoff, true).status,
+            MatchStatus::Finished
+        );
+        let (home, _) = homepage_rows(&snap, config(), cutoff, "trad", &tz, true);
+        assert_eq!(home.iter().map(|m| m.id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn homepage_releases_the_next_motogp_round_after_a_missed_refresh() {
+        let start = "2026-06-30T12:00:00Z".parse::<Timestamp>().unwrap();
+        let midnight = "2026-06-30T14:30:00Z".parse::<Timestamp>().unwrap();
+        let tz = crate::feed::zone("Australia/Brisbane").unwrap();
+        for cutoff in [None, Some("2026-06-30T14:00:00Z".parse().unwrap())] {
+            for status in [MatchStatus::Upcoming, MatchStatus::Live] {
+                let mut race = motor(1, "MotoGP", "First GP", start, 0, status);
+                race.motor_live_until = cutoff;
+                let next = motor(2, "MotoGP", "Next GP", start, 480, MatchStatus::Upcoming);
+                let snap = snapshot_from(vec![race, next], start - SignedDuration::from_mins(1));
+                for now in [midnight, midnight + SignedDuration::from_mins(10)] {
+                    assert_eq!(
+                        to_view(&snap.matches[0], &tz, now, true).status,
+                        MatchStatus::Finished
+                    );
+                    let (home, _) = homepage_rows(&snap, config(), now, "trad", &tz, true);
+                    assert_eq!(home.iter().map(|m| m.id).collect::<Vec<_>>(), [2]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn homepage_carries_a_confirmed_wec_race_ten_hours_after_its_start() {
+        let start = "2026-06-30T12:30:00Z".parse::<Timestamp>().unwrap();
+        let now = "2026-06-30T22:30:00Z".parse::<Timestamp>().unwrap();
+        let cutoff = "2026-06-30T22:45:00Z".parse::<Timestamp>().unwrap();
+        let tz = crate::feed::zone("Australia/Brisbane").unwrap();
+        let mut race = motor(1, "WEC", "First WEC Race", start, 0, MatchStatus::Live);
+        race.motor_live_until = Some(cutoff);
+        let next = motor(2, "WEC", "Next WEC Race", start, 480, MatchStatus::Upcoming);
+        let snap = snapshot_from(vec![race, next], now);
+        let home = homepage_render(&snap, config(), now, "trad", &tz, true);
+        let carried: Vec<_> = home
+            .days
+            .iter()
+            .flat_map(|d| {
+                d.leagues
+                    .iter()
+                    .flat_map(|lg| &lg.matches)
+                    .map(|m| (d.day_key.as_str(), m.id, m.status))
+            })
+            .collect();
+        assert_eq!(carried, [("2026-06-30", 1, MatchStatus::Live)]);
+        let (home, _) = homepage_rows(&snap, config(), cutoff, "trad", &tz, true);
+        assert_eq!(home.iter().map(|m| m.id).collect::<Vec<_>>(), [2]);
     }
 
     #[test]

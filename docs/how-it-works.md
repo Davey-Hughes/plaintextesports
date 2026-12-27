@@ -65,8 +65,42 @@ is unknown. Otherwise it is upcoming until 10:00 UTC the next day, when the date
 at UTC−10, and then finished. A WRC, WEC or MotoGP event with only its dates does read as
 live, from 12:00 UTC on its first day to the end of its last.
 
+A timed WRC stage is estimated to end one hour after its start. MotoGP sessions and
+WEC support sessions get two hours, WEC races get eight, and the 24 Hours of Le Mans
+gets 24. An explicit live report keeps the session live until at least 15 minutes
+after that report. WEC race confirmations last at least one idle loop interval
+plus one fast series interval (25 minutes by default), so they can bridge the
+idle ticks once a race is past the shared poller's five-hour fast window. The
+cutoff is saved with the session, so a failed or skipped poll cannot renew it.
+If a WEC or MotoGP response supplies no usable race start and a timed race was
+saved, the saved race keeps its start and cutoff. In that case, a finish or
+cancellation reported for the race takes precedence, with the event's finish
+or cancellation as a fallback. Older rows labeled `Race` at exactly noon UTC
+with no cutoff, results reference, or venue time zone are treated as placeholders:
+those fields are the only way to distinguish a genuine noon start in that shape.
+At the cutoff, the session reads as finished and no longer holds back the next
+round. The series stays eligible for fast polling through the start and can make
+one final attempt after expiry at the next loop tick on which the fast interval
+has elapsed, within the existing daily request cap.
+
+A timed F1 session uses Jolpica's start and OpenF1's scheduled end when exactly
+one timetable entry matches the session name and UTC start and gives a plausible
+end. The season timetable is cached for six hours; if a refresh fails or returns
+no usable ends, the last usable timetable stays in use and the next attempt
+waits at least 15 minutes.
+An otherwise usable partial timetable keeps previous ends for omitted sessions,
+including ends restored from the saved calendar at startup. A same-name entry
+from the same race weekend supersedes the saved end, even if its start moved
+or its end is unusable.
+Without a usable end, a race gets three hours and any other session gets one.
+These are scheduled windows, so they cannot confirm stoppages or delays. The
+cutoff is saved with the row, and the session reads as finished at that time.
+An F1 session with no start time keeps its UTC midnight anchor and has no
+cutoff. A successful poll marks it finished more than three hours after that
+anchor; a stale upcoming row reads as live for up to five hours.
+
 A match that is still live at local midnight stays on the homepage under the day it
-started: for up to five hours from its start, or eight once it is stored as live
-(reported by the source, or worked out from the clock when a TFT or Orange Cat Blacktop
-feed was fetched). A row with only a date and no start time is carried only in the second
-case. A page for a single day or a date range lists a match only on the day it started.
+started. Timed motorsport sessions stay until their cutoff; the usual
+carry-over is up to five hours from the start for inferred live matches, or eight
+hours for a stored live status. A date-only row carries over only with a stored live
+status. A page for a single day or a date range lists a match only on the day it started.

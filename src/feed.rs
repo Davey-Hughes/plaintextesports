@@ -94,6 +94,8 @@ pub struct NormalizedMatch {
     /// `None` for everything else (and unpersisted — repopulated each poll, like
     /// `mlb_series`). See [`crate::types::MotorResultRef`].
     pub motor_result_ref: Option<crate::types::MotorResultRef>,
+    /// Cutoff for a timed motorsport session's live status, when known. Persisted.
+    pub motor_live_until: Option<Timestamp>,
     /// Traditional sports: where a live game is ("Q2 4:08", "P1 INT", "Bot 4th"),
     /// set by the live fast lane. In-memory only, like `streams` — empty after a
     /// reload until the next live poll re-applies it. Empty unless live.
@@ -195,6 +197,7 @@ impl NormalizedMatch {
             streams: Vec::new(),
             mlb_series: None,
             motor_result_ref: None,
+            motor_live_until: None,
             live_detail: String::new(),
             date_only: false,
         }
