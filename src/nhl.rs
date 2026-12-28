@@ -120,7 +120,7 @@ impl RawTeam {
 /// `gameState` "FUT" and its old start time, so only the schedule state tells it
 /// from one that is due to be played.
 fn status_of(game_state: &str, schedule_state: &str) -> MatchStatus {
-    if matches!(schedule_state.to_ascii_uppercase().as_str(), "CNCL" | "PPD") {
+    if schedule_state.eq_ignore_ascii_case("CNCL") || schedule_state.eq_ignore_ascii_case("PPD") {
         return MatchStatus::Canceled;
     }
     match game_state {
@@ -309,31 +309,38 @@ pub async fn fetch_schedule(
     }))
     .await;
 
-    // Process first week then the rest in ascending order, de-duping by id.
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for resp in std::iter::once(Some(first)).chain(rest) {
-        let Some(resp) = resp else { continue };
-        for day in resp.game_week {
-            for g in day.games {
-                // Dedup on the raw id before parsing: overlapping week windows
-                // return the same games repeatedly, and to_match now does real
-                // work (broadcast sort/dedup) we'd otherwise repeat then discard.
-                // begin_at derives only from `g`, so a game's in-range status is
-                // invariant across its appearances — deduping first is safe.
-                if !seen.insert(g.id) {
-                    continue;
-                }
-                if let Some(m) = to_match(g) {
-                    let d = utc_date(m.begin_at);
-                    if d >= start && d <= end {
-                        out.push(m);
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
+    Ok(normalize_schedule(
+        std::iter::once(first).chain(rest.into_iter().flatten()),
+        start,
+        end,
+    ))
+}
+
+/// Collapse week responses into `[start, end]`, deduplicating raw games before
+/// normalizing. `/v1/schedule/{date}` returns disjoint 7-day blocks and moves
+/// postponed games in place once rescheduled, so an id normally appears once;
+/// if a mid-poll reschedule (or upstream stub) surfaces both a `PPD`/`CNCL`
+/// entry and an active one, the active entry wins before date clipping.
+fn normalize_schedule(
+    resps: impl IntoIterator<Item = ScheduleResp>,
+    start: Date,
+    end: Date,
+) -> Vec<NormalizedMatch> {
+    crate::feed::dedup_by_id(
+        resps
+            .into_iter()
+            .flat_map(|r| r.game_week)
+            .flat_map(|d| d.games),
+        |g| g.id,
+        |g| status_of(&g.game_state, &g.schedule_state) == MatchStatus::Canceled,
+    )
+    .into_iter()
+    .filter_map(to_match)
+    .filter(|m| {
+        let d = utc_date(m.begin_at);
+        d >= start && d <= end
+    })
+    .collect()
 }
 
 // ----- Live scores (fast lane) -----------------------------------------------
@@ -1628,6 +1635,71 @@ mod tests {
         assert_eq!(game.status, MatchStatus::Canceled);
         assert_eq!(status_of("FUT", "CNCL"), MatchStatus::Canceled);
         assert_eq!(status_of("FUT", "OK"), MatchStatus::Upcoming);
+    }
+
+    #[test]
+    fn schedule_dedup_prefers_rescheduled_game_over_ppd() {
+        let week1: ScheduleResp = serde_json::from_str(
+            r#"{"gameWeek":[{"games":[
+              {"id":2024020653,"gameType":2,"startTimeUTC":"2025-01-09T03:30:00Z",
+               "gameState":"FUT","gameScheduleState":"PPD",
+               "awayTeam":{"commonName":{"default":"Flames"},"placeName":{"default":"Calgary"},"abbrev":"CGY"},
+               "homeTeam":{"commonName":{"default":"Kings"},"placeName":{"default":"Los Angeles"},"abbrev":"LAK"}},
+              {"id":2024020700,"gameType":2,"startTimeUTC":"2025-01-11T00:00:00Z",
+               "gameState":"FUT","gameScheduleState":"OK",
+               "awayTeam":{"commonName":{"default":"Sabres"},"placeName":{"default":"Buffalo"},"abbrev":"BUF"},
+               "homeTeam":{"commonName":{"default":"Senators"},"placeName":{"default":"Ottawa"},"abbrev":"OTT"}},
+              {"id":2024020701,"gameType":2,"startTimeUTC":"2025-01-10T00:00:00Z",
+               "gameState":"FUT","gameScheduleState":"PPD",
+               "awayTeam":{"commonName":{"default":"Jets"},"placeName":{"default":"Winnipeg"},"abbrev":"WPG"},
+               "homeTeam":{"commonName":{"default":"Wild"},"placeName":{"default":"Minnesota"},"abbrev":"MIN"}}
+            ]}]}"#,
+        )
+        .unwrap();
+        let week2: ScheduleResp = serde_json::from_str(
+            r#"{"gameWeek":[{"games":[
+              {"id":2024020653,"gameType":2,"startTimeUTC":"2025-01-18T03:30:00Z",
+               "gameState":"FUT","gameScheduleState":"OK",
+               "awayTeam":{"commonName":{"default":"Flames"},"placeName":{"default":"Calgary"},"abbrev":"CGY"},
+               "homeTeam":{"commonName":{"default":"Kings"},"placeName":{"default":"Los Angeles"},"abbrev":"LAK"}},
+              {"id":2024020700,"gameType":2,"startTimeUTC":"2025-01-19T00:00:00Z",
+               "gameState":"FUT","gameScheduleState":"PPD",
+               "awayTeam":{"commonName":{"default":"Sabres"},"placeName":{"default":"Buffalo"},"abbrev":"BUF"},
+               "homeTeam":{"commonName":{"default":"Senators"},"placeName":{"default":"Ottawa"},"abbrev":"OTT"}},
+              {"id":2024020701,"gameType":2,"startTimeUTC":"2025-01-24T01:00:00Z",
+               "gameState":"FUT","gameScheduleState":"OK",
+               "awayTeam":{"commonName":{"default":"Jets"},"placeName":{"default":"Winnipeg"},"abbrev":"WPG"},
+               "homeTeam":{"commonName":{"default":"Wild"},"placeName":{"default":"Minnesota"},"abbrev":"MIN"}}
+            ]}]}"#,
+        )
+        .unwrap();
+
+        let start = "2025-01-08".parse::<Date>().unwrap();
+        let end = "2025-01-20".parse::<Date>().unwrap();
+        let out = normalize_schedule([week1, week2], start, end);
+
+        let summary: Vec<(i64, MatchStatus, String)> = out
+            .iter()
+            .map(|m| (m.id, m.status, m.begin_at.to_string()))
+            .collect();
+        // 2024020653 takes the Jan 18 OK date over Jan 9 PPD; 2024020700 keeps
+        // its Jan 11 OK date over a later PPD stub; 2024020701's Jan 24 OK date
+        // replaces Jan 10 PPD and is then clipped past `end` (no false Canceled).
+        assert_eq!(
+            summary,
+            [
+                (
+                    2_024_020_653,
+                    MatchStatus::Upcoming,
+                    "2025-01-18T03:30:00Z".to_string(),
+                ),
+                (
+                    2_024_020_700,
+                    MatchStatus::Upcoming,
+                    "2025-01-11T00:00:00Z".to_string(),
+                ),
+            ]
+        );
     }
 
     #[test]

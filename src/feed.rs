@@ -38,6 +38,37 @@ pub fn utc_date(ts: Timestamp) -> Date {
     TimeZone::UTC.to_datetime(ts).date()
 }
 
+/// Collapse duplicate game entries sharing a source `id` (such as MLB's
+/// postponed-and-rescheduled or suspended-and-resumed pairs, or a mid-poll NHL
+/// reschedule across week blocks). A non-canceled entry beats a canceled one;
+/// when both are canceled or both are active, the later entry wins.
+#[must_use]
+pub fn dedup_by_id<T>(
+    items: impl IntoIterator<Item = T>,
+    id_of: impl Fn(&T) -> i64,
+    is_canceled: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let iter = items.into_iter();
+    let (lo, _) = iter.size_hint();
+    let mut pos: std::collections::HashMap<i64, (usize, bool)> =
+        std::collections::HashMap::with_capacity(lo);
+    let mut out: Vec<T> = Vec::with_capacity(lo);
+    for item in iter {
+        let id = id_of(&item);
+        let canceled = is_canceled(&item);
+        if let Some((idx, prev_canceled)) = pos.get_mut(&id) {
+            if *prev_canceled || !canceled {
+                out[*idx] = item;
+                *prev_canceled = canceled;
+            }
+        } else {
+            pos.insert(id, (out.len(), canceled));
+            out.push(item);
+        }
+    }
+    out
+}
+
 /// Result of fetching one sport's tier-1 matches.
 pub type FetchResult = Result<Vec<NormalizedMatch>, DynError>;
 
@@ -256,5 +287,29 @@ mod tests {
         assert!(m.venue_tz.is_none());
         assert!(m.streams.is_empty(), "{:?}", m.streams);
         assert!(m.mlb_series.is_none());
+    }
+
+    #[test]
+    fn dedup_by_id_prefers_active_and_latest_on_ties() {
+        // (id, canceled, tag)
+        let items = [
+            // Postponed then rescheduled: active wins.
+            (1, true, "1-ppd"),
+            (1, false, "1-makeup"),
+            // Moved earlier ahead of a storm, then a later canceled stub: active
+            // stays, even after an earlier canceled entry was replaced by it.
+            (2, true, "2-first-ppd"),
+            (2, false, "2-active"),
+            (2, true, "2-trailing-ppd"),
+            // Postponed twice and still postponed: latest canceled wins.
+            (3, true, "3-ppd-a"),
+            (3, true, "3-ppd-b"),
+            // Suspended and resumed (both active/final): latest active wins.
+            (4, false, "4-day1"),
+            (4, false, "4-day2"),
+        ];
+        let out = dedup_by_id(items, |x| x.0, |x| x.1);
+        let tags: Vec<&str> = out.iter().map(|x| x.2).collect();
+        assert_eq!(tags, ["1-makeup", "2-active", "3-ppd-b", "4-day2"]);
     }
 }

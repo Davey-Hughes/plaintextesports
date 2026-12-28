@@ -36,6 +36,9 @@ struct RawGame {
     game_pk: i64,
     #[serde(rename = "gameDate", default)]
     game_date: String,
+    /// Original UTC start of a suspended game on its resumption date entry.
+    #[serde(rename = "resumedFrom", default)]
+    resumed_from: String,
     #[serde(default)]
     status: RawStatus,
     #[serde(default)]
@@ -199,6 +202,10 @@ fn status_of(s: &RawStatus) -> MatchStatus {
         "Live" => MatchStatus::Live,
         _ => MatchStatus::Upcoming, // "Preview"
     }
+}
+
+fn is_canceled(g: &RawGame) -> bool {
+    status_of(&g.status) == MatchStatus::Canceled
 }
 
 /// Drop a trailing sponsor clause ("Rangers Sports Network, presented by …")
@@ -376,12 +383,21 @@ pub async fn fetch_schedule(
         .error_for_status()?
         .json()
         .await?;
-    Ok(resp
-        .dates
-        .into_iter()
-        .flat_map(|d| d.games)
-        .filter_map(to_match)
-        .collect())
+    Ok(normalize_schedule(resp))
+}
+
+/// MLB's schedule API keeps the original `Postponed` entry on its old date
+/// alongside the makeup entry under the same `gamePk` (and lists both dates of
+/// a suspended-and-resumed game), so deduplicate by `gamePk` before normalizing.
+fn normalize_schedule(resp: ScheduleResp) -> Vec<NormalizedMatch> {
+    crate::feed::dedup_by_id(
+        resp.dates.into_iter().flat_map(|d| d.games),
+        |g| g.game_pk,
+        is_canceled,
+    )
+    .into_iter()
+    .filter_map(to_match)
+    .collect()
 }
 
 // ----- Live scores (fast lane) -----------------------------------------------
@@ -399,24 +415,27 @@ fn live_label(ls: &RawLinescore) -> String {
 }
 
 fn parse_live(r: &ScheduleResp) -> Vec<LiveUpdate> {
-    r.dates
-        .iter()
-        .flat_map(|d| &d.games)
-        .map(|g| {
-            let status = status_of(&g.status);
-            LiveUpdate {
-                sport: Sport::Mlb,
-                id: g.game_pk,
-                status,
-                score_a: g.teams.away.score,
-                score_b: g.teams.home.score,
-                detail: match (&g.linescore, status) {
-                    (Some(ls), MatchStatus::Live) => live_label(ls),
-                    _ => String::new(),
-                },
-            }
-        })
-        .collect()
+    crate::feed::dedup_by_id(
+        r.dates.iter().flat_map(|d| &d.games),
+        |g| g.game_pk,
+        |g| is_canceled(g),
+    )
+    .into_iter()
+    .map(|g| {
+        let status = status_of(&g.status);
+        LiveUpdate {
+            sport: Sport::Mlb,
+            id: g.game_pk,
+            status,
+            score_a: g.teams.away.score,
+            score_b: g.teams.home.score,
+            detail: match (&g.linescore, status) {
+                (Some(ls), MatchStatus::Live) => live_label(ls),
+                _ => String::new(),
+            },
+        }
+    })
+    .collect()
 }
 
 /// Live state of the given games, looked up by `gamePk` (so there's no date to
@@ -487,12 +506,20 @@ pub struct RawSeriesGame {
     pub current: bool,
 }
 
+fn initial_start(g: &RawGame) -> &str {
+    if g.resumed_from.is_empty() {
+        &g.game_date
+    } else {
+        &g.resumed_from
+    }
+}
+
 /// Build the [`RawSeries`] for the headline game `game_pk`, given the raw games
 /// of the series (already fetched, in any order) and the headline orientation:
 /// `(team_a_id, team_a_label)` is the headline's left side, `team_b_label` the
 /// right (any game side that isn't `team_a_id` is team B). Games are oriented to
 /// the headline (so each row reads `team_a` vs `team_b` consistently), ordered by
-/// series game number, the current game flagged, and the spoiler-bearing record
+/// initial start, the current game flagged, and the spoiler-bearing record
 /// computed from finished games. The UTC start + venue tz are kept raw so the
 /// series can be cached once and re-formatted per request via [`format_series`].
 fn build_raw_series(
@@ -502,6 +529,7 @@ fn build_raw_series(
     team_a_label: &str,
     team_b_label: &str,
 ) -> RawSeries {
+    let games = crate::feed::dedup_by_id(games, |g| g.game_pk, is_canceled);
     // Keep only games of *this* series (same length + a real series number), so a
     // padded window can't pull in an adjacent series between the same two teams.
     let anchor_len = games
@@ -514,13 +542,25 @@ fn build_raw_series(
             g.series_game_number > 0 && (anchor_len == 0 || g.games_in_series == anchor_len)
         })
         .collect();
-    // Order by series game number, then start time (doubleheaders share a number
-    // only across series, but keep a stable tiebreak by date/pk).
+    // Order by each game's initial start (`resumedFrom` on a suspended game's
+    // resumption entry, else `gameDate`) when every row carries one so a game
+    // resumed on a later day keeps its original series slot even though MLB
+    // bumps `seriesGameNumber` to the resumption day's slot; otherwise order by
+    // `seriesGameNumber` across the whole slice to preserve a total order.
+    let use_start = raw.iter().all(|g| !initial_start(g).is_empty());
     raw.sort_by(|x, y| {
-        x.series_game_number
-            .cmp(&y.series_game_number)
-            .then_with(|| x.game_date.cmp(&y.game_date))
-            .then_with(|| x.game_pk.cmp(&y.game_pk))
+        (
+            use_start.then(|| initial_start(x)),
+            x.series_game_number,
+            &x.game_date,
+            x.game_pk,
+        )
+            .cmp(&(
+                use_start.then(|| initial_start(y)),
+                y.series_game_number,
+                &y.game_date,
+                y.game_pk,
+            ))
     });
 
     let mut games_out: Vec<RawSeriesGame> = Vec::with_capacity(raw.len());
@@ -565,14 +605,28 @@ fn build_raw_series(
         });
     }
 
-    // "Game 2 of 3" — the current game's place. Prefer the anchor's own series
-    // number; fall back to its index among the ordered games.
+    // "Game 2 of 3" — the current game's place. MLB stamps a resumed entry's
+    // `seriesGameNumber` with the resumption day's slot (even past
+    // `gamesInSeries`, e.g. 4 of 3 on an off-day resumption), so take the
+    // 1-based position in the ordered series when all games are present or when
+    // the anchor is a resumed/overflowed entry.
+    let raw_len = i32::try_from(raw.len()).unwrap_or(0);
     let game_label = raw
         .iter()
-        .find(|g| g.game_pk == game_pk)
-        .map(|g| (g.series_game_number, g.games_in_series))
-        .filter(|&(n, total)| n > 0 && total > 0)
-        .map_or_default(|(n, total)| format!("Game {n} of {total}"));
+        .position(|g| g.game_pk == game_pk)
+        .and_then(|idx| {
+            let g = &raw[idx];
+            let total = g.games_in_series;
+            let pos = i32::try_from(idx + 1).ok()?;
+            let n =
+                if raw_len == total || !g.resumed_from.is_empty() || g.series_game_number > total {
+                    pos
+                } else {
+                    g.series_game_number
+                };
+            (total > 0 && (1..=total).contains(&n)).then(|| format!("Game {n} of {total}"))
+        })
+        .unwrap_or_default();
 
     RawSeries {
         games: games_out,
@@ -770,7 +824,7 @@ fn mlb_bracket(games: Vec<RawGame>) -> Vec<BracketRound> {
         first_pk: i64,
     }
     let mut map: HashMap<(String, i64, i64), Acc> = HashMap::new();
-    for g in games {
+    for g in crate::feed::dedup_by_id(games, |g| g.game_pk, is_canceled) {
         let Some((section, round, title)) = mlb_series_round(&g.series) else {
             continue;
         };
@@ -2009,6 +2063,7 @@ mod tests {
         games.push(RawGame {
             game_pk: 999_999,
             game_date: "2026-06-25T20:07:00Z".into(),
+            resumed_from: String::new(),
             status: RawStatus {
                 abstract_state: "Final".into(),
                 detailed_state: "Final".into(),
@@ -2111,5 +2166,229 @@ mod tests {
             (g.score_a, g.score_b, g.winner.as_str(), g.current),
             (Some(5), Some(3), "a", true)
         );
+    }
+
+    #[test]
+    fn schedule_collapses_postponed_and_moved_earlier_duplicate_game_pks() {
+        // Mirrors MLB StatsAPI `778443` (Postponed on Apr 5, Final 4-5 on Apr 6),
+        // plus a game moved earlier to Apr 5 whose Apr 6 slot remains Postponed.
+        let json = r#"{"dates":[
+          {"games":[
+            {"gamePk":778443,"gameDate":"2025-04-05T20:10:00Z","seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Final","detailedState":"Postponed"},
+             "teams":{"away":{"team":{"id":117,"teamName":"Astros"}},
+                      "home":{"team":{"id":141,"teamName":"Blue Jays"}}}},
+            {"gamePk":778500,"gameDate":"2025-04-05T18:10:00Z","seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Preview","detailedState":"Scheduled"},
+             "teams":{"away":{"team":{"id":111,"teamName":"Red Sox"}},
+                      "home":{"team":{"id":147,"teamName":"Yankees"}}}}
+          ]},
+          {"games":[
+            {"gamePk":778443,"gameDate":"2025-04-06T17:35:00Z","seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Final","detailedState":"Final"},
+             "teams":{"away":{"score":4,"team":{"id":117,"teamName":"Astros"}},
+                      "home":{"score":5,"team":{"id":141,"teamName":"Blue Jays"}}}},
+            {"gamePk":778500,"gameDate":"2025-04-06T18:10:00Z","seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Final","detailedState":"Postponed"},
+             "teams":{"away":{"team":{"id":111,"teamName":"Red Sox"}},
+                      "home":{"team":{"id":147,"teamName":"Yankees"}}}}
+          ]}
+        ]}"#;
+        let out = normalize_schedule(serde_json::from_str(json).unwrap());
+        let summary: Vec<_> = out
+            .iter()
+            .map(|m| {
+                (
+                    m.id,
+                    m.status,
+                    m.begin_at.to_string(),
+                    m.team_a.score,
+                    m.team_b.score,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    778_443,
+                    MatchStatus::Finished,
+                    "2025-04-06T17:35:00Z".to_string(),
+                    Some(4),
+                    Some(5),
+                ),
+                (
+                    778_500,
+                    MatchStatus::Upcoming,
+                    "2025-04-05T18:10:00Z".to_string(),
+                    None,
+                    None,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn live_collapses_postponed_duplicate_game_pk() {
+        // `schedule?sportId=1&gamePks=778443,778500` returns both the Postponed
+        // stub and the active entry for each game (moved later and moved earlier).
+        let r: ScheduleResp = serde_json::from_str(
+            r#"{"dates":[
+              {"games":[
+                {"gamePk":778443,"status":{"abstractGameState":"Final","detailedState":"Postponed"},
+                 "teams":{"away":{},"home":{}}},
+                {"gamePk":778500,"status":{"abstractGameState":"Live","detailedState":"In Progress"},
+                 "teams":{"away":{"score":0},"home":{"score":3}},
+                 "linescore":{"inningState":"Bottom","currentInningOrdinal":"7th"}}
+              ]},
+              {"games":[
+                {"gamePk":778443,"status":{"abstractGameState":"Live","detailedState":"In Progress"},
+                 "teams":{"away":{"score":2},"home":{"score":1}},
+                 "linescore":{"inningState":"Top","currentInningOrdinal":"4th"}},
+                {"gamePk":778500,"status":{"abstractGameState":"Final","detailedState":"Postponed"},
+                 "teams":{"away":{},"home":{}}}
+              ]}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_live(&r),
+            [
+                LiveUpdate {
+                    sport: Sport::Mlb,
+                    id: 778_443,
+                    status: MatchStatus::Live,
+                    score_a: Some(2),
+                    score_b: Some(1),
+                    detail: "Top 4th".into(),
+                },
+                LiveUpdate {
+                    sport: Sport::Mlb,
+                    id: 778_500,
+                    status: MatchStatus::Live,
+                    score_a: Some(0),
+                    score_b: Some(3),
+                    detail: "Bot 7th".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn series_collapses_postponed_and_suspended_duplicates() {
+        // 1. Mirrors `824518` (2026-05-22..23): G1 rained out as 1/3, then
+        // renumbered to 1/2 when played the next day alongside G2 (`824516`, 2/2).
+        let rained_out = r#"{"dates":[
+          {"games":[{"gamePk":824518,"gameDate":"2026-05-22T22:40:00Z",
+            "seriesGameNumber":1,"gamesInSeries":3,"seriesDescription":"Regular Season",
+            "status":{"abstractGameState":"Final","detailedState":"Postponed"},
+            "teams":{"away":{"team":{"id":117,"teamName":"Astros"}},
+                     "home":{"team":{"id":141,"teamName":"Blue Jays"}}}}]},
+          {"games":[
+            {"gamePk":824518,"gameDate":"2026-05-23T17:10:00Z",
+             "seriesGameNumber":1,"gamesInSeries":2,"seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Final","detailedState":"Final"},
+             "teams":{"away":{"score":8,"team":{"id":117,"teamName":"Astros"}},
+                      "home":{"score":1,"team":{"id":141,"teamName":"Blue Jays"}}}},
+            {"gamePk":824516,"gameDate":"2026-05-23T23:15:00Z",
+             "seriesGameNumber":2,"gamesInSeries":2,"seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Final","detailedState":"Final"},
+             "teams":{"away":{"score":3,"team":{"id":117,"teamName":"Astros"}},
+                      "home":{"score":5,"team":{"id":141,"teamName":"Blue Jays"}}}}
+          ]}
+        ]}"#;
+        let raw = build_raw_series(
+            raw_series_games(rained_out),
+            824_518,
+            117,
+            "Astros",
+            "Blue Jays",
+        );
+        assert_eq!(raw.games.len(), 2);
+        assert_eq!(raw.game_label, "Game 1 of 2");
+        assert_eq!(raw.record_label, "Series tied 1\u{2013}1");
+
+        // 2. Mirrors `777623` / `776907`: G1 suspended on Jun 6 and resumed on
+        // Jun 8 (after Jun 7's G2 was played), with MLB bumping the resumption
+        // entry's `seriesGameNumber` to 4 of 3 and marking both dates Final.
+        let suspended = r#"{"dates":[
+          {"games":[{"gamePk":777623,"gameDate":"2025-06-06T23:10:00Z",
+            "seriesGameNumber":1,"gamesInSeries":3,"seriesDescription":"Regular Season",
+            "status":{"abstractGameState":"Final","detailedState":"Final"},
+            "teams":{"away":{"score":3,"team":{"id":117,"teamName":"Astros"}},
+                     "home":{"score":4,"team":{"id":141,"teamName":"Blue Jays"}}}}]},
+          {"games":[{"gamePk":777612,"gameDate":"2025-06-07T20:10:00Z",
+            "seriesGameNumber":2,"gamesInSeries":3,"seriesDescription":"Regular Season",
+            "status":{"abstractGameState":"Final","detailedState":"Final"},
+            "teams":{"away":{"score":5,"team":{"id":117,"teamName":"Astros"}},
+                     "home":{"score":1,"team":{"id":141,"teamName":"Blue Jays"}}}}]},
+          {"games":[
+            {"gamePk":777623,"gameDate":"2025-06-08T16:10:00Z",
+             "resumedFrom":"2025-06-06T23:10:00Z",
+             "seriesGameNumber":4,"gamesInSeries":3,"seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Final","detailedState":"Final"},
+             "teams":{"away":{"score":3,"team":{"id":117,"teamName":"Astros"}},
+                      "home":{"score":4,"team":{"id":141,"teamName":"Blue Jays"}}}},
+            {"gamePk":777602,"gameDate":"2025-06-08T19:40:00Z",
+             "seriesGameNumber":3,"gamesInSeries":3,"seriesDescription":"Regular Season",
+             "status":{"abstractGameState":"Preview","detailedState":"Scheduled"},
+             "teams":{"away":{"team":{"id":117,"teamName":"Astros"}},
+                      "home":{"team":{"id":141,"teamName":"Blue Jays"}}}}
+          ]}
+        ]}"#;
+        let raw_g1 = build_raw_series(
+            raw_series_games(suspended),
+            777_623,
+            117,
+            "Astros",
+            "Blue Jays",
+        );
+        let ids: Vec<i64> = raw_g1.games.iter().map(|g| g.match_id).collect();
+        assert_eq!(ids, [777_623, 777_612, 777_602]);
+        assert_eq!(raw_g1.game_label, "Game 1 of 3");
+        assert_eq!(raw_g1.record_label, "Series tied 1\u{2013}1");
+    }
+
+    #[test]
+    fn bracket_counts_a_suspended_resumed_game_once() {
+        // Best-of-3 Wild Card Game 1 suspended and resumed the next day:
+        // StatsAPI sets `isWinner: true` on both dates' entries for one gamePk.
+        let json = r#"{"dates":[
+          {"games":[{"gamePk":900001,"gamesInSeries":3,"seriesDescription":"AL Wild Card Series",
+            "status":{"abstractGameState":"Final","detailedState":"Final"},
+            "teams":{"away":{"isWinner":true,"team":{"id":117,"teamName":"Astros"}},
+                     "home":{"isWinner":false,"team":{"id":141,"teamName":"Blue Jays"}}}}]},
+          {"games":[{"gamePk":900001,"gamesInSeries":3,"seriesDescription":"AL Wild Card Series",
+            "status":{"abstractGameState":"Final","detailedState":"Final"},
+            "teams":{"away":{"isWinner":true,"team":{"id":117,"teamName":"Astros"}},
+                     "home":{"isWinner":false,"team":{"id":141,"teamName":"Blue Jays"}}}}]}
+        ]}"#;
+        let resp: ScheduleResp = serde_json::from_str(json).unwrap();
+        let rounds = mlb_bracket(resp.dates.into_iter().flat_map(|d| d.games).collect());
+        let m = &rounds[0].matches[0];
+        assert_eq!((m.score_a, m.score_b), (Some(1), Some(0)));
+        assert_eq!(m.winner, "");
+    }
+
+    #[test]
+    fn series_orders_transitively_with_missing_dates_and_bounds_label() {
+        // Mixed missing/present `gameDate` values must use a total order
+        // (`seriesGameNumber` fallback across the slice) and never emit an
+        // out-of-bounds `"Game 4 of 2"` label when `raw.len() > gamesInSeries`.
+        let json = r#"{"dates":[{"games":[
+          {"gamePk":30,"gameDate":"2026-06-22T20:00:00Z","seriesGameNumber":3,"gamesInSeries":2,
+           "teams":{"away":{"team":{"id":117,"teamName":"Astros"}},
+                    "home":{"team":{"id":141,"teamName":"Blue Jays"}}}},
+          {"gamePk":10,"gameDate":"2026-06-24T20:00:00Z","seriesGameNumber":1,"gamesInSeries":2,
+           "teams":{"away":{"team":{"id":117,"teamName":"Astros"}},
+                    "home":{"team":{"id":141,"teamName":"Blue Jays"}}}},
+          {"gamePk":20,"seriesGameNumber":2,"gamesInSeries":2,
+           "teams":{"away":{"team":{"id":117,"teamName":"Astros"}},
+                    "home":{"team":{"id":141,"teamName":"Blue Jays"}}}}
+        ]}]}"#;
+        let raw = build_raw_series(raw_series_games(json), 30, 117, "Astros", "Blue Jays");
+        let ids: Vec<i64> = raw.games.iter().map(|g| g.match_id).collect();
+        assert_eq!(ids, [10, 20, 30]);
+        assert_eq!(raw.game_label, "");
     }
 }
