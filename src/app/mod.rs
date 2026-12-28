@@ -789,6 +789,7 @@ mod tests {
             .enumerate()
             .map(|(i, leagues)| DayGroup {
                 day_key: format!("d{i}"),
+                last_day_key: None,
                 day_label: format!("Day {i}"),
                 leagues: leagues
                     .into_iter()
@@ -1139,6 +1140,7 @@ mod tests {
         let s = ScheduleView {
             days: vec![DayGroup {
                 day_key: "d0".into(),
+                last_day_key: None,
                 day_label: "D0".into(),
                 leagues: vec![
                     lol("LEC"),

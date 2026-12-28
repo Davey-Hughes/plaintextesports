@@ -498,6 +498,21 @@ impl PageSchedule {
     }
 }
 
+const DAY_TODAY_CLASS: &str = "day-title day-today";
+
+/// ISO dates sort chronologically, so the first and last keys bound the span.
+fn day_class(day: &DayGroup, today: &str) -> &'static str {
+    let first = day.day_key.as_str();
+    let last = day.last_day_key.as_deref().unwrap_or(first);
+    if today.is_empty() || today < first {
+        "day-title"
+    } else if today > last {
+        "day-title day-past"
+    } else {
+        DAY_TODAY_CLASS
+    }
+}
+
 /// Fingerprint of what a day draws: the keyed `<For>` keeps a day whose key is
 /// unchanged, along with every value its heading and rows captured, so anything
 /// left out here goes stale on screen. The time labels are in it because the
@@ -512,7 +527,7 @@ fn day_content_hash(d: &DayGroup, today: &str) -> u64 {
     d.day_label.hash(&mut h);
     // Past, today or later is all the heading shows of `today`; hashing the date
     // itself would replace every day at midnight.
-    d.day_key.as_str().cmp(today).hash(&mut h);
+    day_class(d, today).hash(&mut h);
     for lg in &d.leagues {
         lg.league.hash(&mut h);
         lg.series_name.hash(&mut h);
@@ -570,28 +585,44 @@ fn span_from_date_labels(first: &str, last: &str) -> String {
     }
 }
 
-/// Glue a day label for display so a narrow screen wraps it after a comma or a
-/// spaced dash, never inside a date: a word joiner follows each en dash between
-/// two words ("Friday–Saturday", "3–4"), and a no-break space replaces the space
-/// before any number (the day in "July 3") and before a spaced dash ("June 30 –").
-/// A label in any other shape passes through and wraps as plain text.
-fn glue_day_label(label: &str) -> String {
-    let mut out = String::with_capacity(label.len() + 8);
-    let mut prev = None;
-    let mut chars = label.chars().peekable();
-    while let Some(c) = chars.next() {
-        let next = chars.peek().copied();
-        match c {
-            ' ' if next.is_some_and(|n| n == '–' || n.is_ascii_digit()) => out.push('\u{a0}'),
-            '–' if prev.is_some_and(|p| p != ' ') && next.is_some_and(|n| n != ' ') => {
-                out.push('–');
-                out.push('\u{2060}');
-            }
-            _ => out.push(c),
-        }
-        prev = Some(c);
+/// Keep weekday and month-day fragments together while leaving ordinary spaces
+/// at the wrap points, so copied labels contain the original date text.
+fn day_label_view(label: &str) -> impl IntoView + use<> {
+    if label.ends_with(" – ") {
+        return label.to_owned().into_any();
     }
-    out
+    let mut fragments = Vec::new();
+    let mut rest = label;
+    while !rest.is_empty() {
+        let (date, next) = rest.split_once(" – ").unwrap_or((rest, ""));
+        let Some((weekday, _, day)) = parse_date_label(date) else {
+            return label.to_owned().into_any();
+        };
+        if !day
+            .split('–')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return label.to_owned().into_any();
+        }
+        let end = if next.is_empty() {
+            date.len()
+        } else {
+            date.len() + " –".len()
+        };
+        for fragment in [&date[..=weekday.len()], &rest[weekday.len() + 2..end]] {
+            if !fragments.is_empty() {
+                fragments.push(" ".into_any());
+            }
+            fragments.push(
+                leptos::html::span()
+                    .class("day-label-part")
+                    .child(fragment.to_owned())
+                    .into_any(),
+            );
+        }
+        rest = next;
+    }
+    fragments.into_any()
 }
 
 /// Merge a single event's day groups into broadcast "nights": consecutive matches
@@ -627,6 +658,10 @@ fn chain_single_event_days(days: Vec<DayGroup>) -> Vec<DayGroup> {
 
     let mk_day = |run: Vec<(String, String, MatchView)>| -> DayGroup {
         let day_key = run.first().map_or_default(|(k, _, _)| k.clone());
+        let last_day_key = run
+            .last()
+            .filter(|(k, _, _)| k != &day_key)
+            .map(|(k, _, _)| k.clone());
         let first_label = run.first().map_or_default(|(_, l, _)| l.clone());
         let last_label = run.last().map_or_default(|(_, l, _)| l.clone());
         let matches: Vec<MatchView> = run.into_iter().map(|(_, _, m)| m).collect();
@@ -636,6 +671,7 @@ fn chain_single_event_days(days: Vec<DayGroup>) -> Vec<DayGroup> {
         };
         DayGroup {
             day_key,
+            last_day_key,
             day_label: span_from_date_labels(&first_label, &last_label),
             leagues: vec![crate::types::LeagueGroup {
                 league: league.clone(),
@@ -993,16 +1029,19 @@ pub(crate) fn ScheduleSection(
                         show_chips = show_chips || !sel.is_empty();
                         fetched_label = Some(s.fetched_label.clone());
                         let nav = show_nav.then(|| {
-                            let prev = s.prev_date.clone().unwrap_or_default();
-                            let next = s.next_date.clone().unwrap_or_default();
-                            let label = glue_day_label(s.date_label.as_deref().unwrap_or_default());
+                            let link = |date: Option<&str>, text: &'static str| {
+                                let date = date.unwrap_or_default();
+                                view! { <A href=format!("/day/{date}")>{text}</A> }.into_any()
+                            };
+                            let label = day_label_view(s.date_label.as_deref().unwrap_or_default());
                             view! {
                                 <nav class="day-nav">
-                                    <A href=format!("/day/{prev}")>"‹ prev"</A>
+                                    {link(s.prev_date.as_deref(), "‹ prev")}
                                     <span class="day-nav-label">{label}</span>
-                                    <A href=format!("/day/{next}")>"next ›"</A>
+                                    {link(s.next_date.as_deref(), "next ›")}
                                 </nav>
                             }
+                            .into_any()
                         });
                         let mut notes: Vec<&str> = Vec::new();
                         if s.demo_forced {
@@ -1301,15 +1340,12 @@ pub(crate) fn UpNextBar(
     let all: Vec<MatchView> = day.leagues.into_iter().flat_map(|lg| lg.matches).collect();
     // "Up next" while the day has a match on now or still to come; "Latest" when no
     // day does and the bar points at the most recent one instead.
-    let label = format!(
-        "{} · {}",
-        if upcoming {
-            "▸ Up next"
-        } else {
-            "▸ Latest"
-        },
-        glue_day_label(&day.day_label)
-    );
+    let prefix = if upcoming {
+        "▸ Up next · "
+    } else {
+        "▸ Latest · "
+    };
+    let label = day_label_view(&day.day_label);
     let more = all.len().saturating_sub(UPNEXT_CAP);
     let rows = all
         .into_iter()
@@ -1340,23 +1376,21 @@ pub(crate) fn UpNextBar(
                 <a
                     class="upnext-match"
                     href=mpath
-                    on:click={
-                        let muid = muid.clone();
-                        move |e: leptos::ev::MouseEvent| {
-                            e.stop_propagation();
-                            #[cfg(feature = "hydrate")]
-                            if flash_match_row(&muid) {
-                                e.prevent_default();
-                            }
-                            #[cfg(not(feature = "hydrate"))]
-                            let _ = &muid;
+                    on:click=move |e: leptos::ev::MouseEvent| {
+                        e.stop_propagation();
+                        #[cfg(feature = "hydrate")]
+                        if flash_match_row(&muid) {
+                            e.prevent_default();
                         }
+                        #[cfg(not(feature = "hydrate"))]
+                        let _ = &muid;
                     }
                 >
                     <span class="upnext-time">{m.clock_label}</span>
                     {teams}
                 </a>
             }
+            .into_any()
         })
         .collect_view();
 
@@ -1434,7 +1468,7 @@ pub(crate) fn UpNextBar(
             on:click=jump
             title="Jump to these matches"
         >
-            <div class="upnext-head">{label}</div>
+            <div class="upnext-head">{prefix}{label}</div>
             <div class="upnext-list">
                 {rows}
                 {(more > 0)
@@ -1655,6 +1689,7 @@ pub(crate) fn render_day(
     show_earlier: bool,
     push: bool,
 ) -> AnyView {
+    let day_cls = today_key.with_value(|t| day_class(&d, t));
     let leagues = d
         .leagues
         .into_iter()
@@ -1785,18 +1820,6 @@ pub(crate) fn render_day(
             }
         })
         .collect_view();
-    // Grey a past day's heading, highlight today's (keys sort by date).
-    let day_cls = today_key.with_value(|t| {
-        if t.is_empty() {
-            "day-title"
-        } else if d.day_key.as_str() < t.as_str() {
-            "day-title day-past"
-        } else if d.day_key == *t {
-            "day-title day-today"
-        } else {
-            "day-title"
-        }
-    });
     // On the homepage the date heading doubles as a share link: clicking it
     // writes #day-<date> to the URL (handy for the last days, which you
     // can't scroll far enough for the scrollspy to reach).
@@ -1805,7 +1828,7 @@ pub(crate) fn render_day(
     // times below are venue-local (the dates can differ from this heading).
     let show_venue = use_context::<ShowVenue>().map(|s| s.0);
     let venue_shown = move || show_venue.is_some_and(|sv| sv.get());
-    let label = glue_day_label(&d.day_label);
+    let label = day_label_view(&d.day_label);
     let heading = view! {
         <h2
             class=day_cls
@@ -1831,12 +1854,18 @@ pub(crate) fn render_day(
                     .then(|| view! { <span class="day-venue-note">"venue time"</span> })
             }}
         </h2>
-    };
+    }
+    .into_any();
     // The first day carries `EarlierControl` beside its date.
     let head = if is_first && show_earlier {
-        view! { <div class="day-head">{heading}<EarlierControl /></div> }.into_any()
+        view! {
+            <div class="day-head" class:day-today=day_cls == DAY_TODAY_CLASS>
+                {heading}<EarlierControl />
+            </div>
+        }
+        .into_any()
     } else {
-        heading.into_any()
+        heading
     };
     view! {
         <section class="day" class:spy=!event_mode id=format!("day-{}", d.day_key)>
@@ -2263,6 +2292,7 @@ mod tests {
             days: vec![
                 DayGroup {
                     day_key: "2026-07-03".into(),
+                    last_day_key: None,
                     day_label: "Friday, July 3".into(),
                     leagues: vec![
                         group(Sport::Lol, "MSI", "2026", 2),
@@ -2271,6 +2301,7 @@ mod tests {
                 },
                 DayGroup {
                     day_key: "2026-07-04".into(),
+                    last_day_key: None,
                     day_label: "Saturday, July 4".into(),
                     leagues: vec![group(Sport::Cs2, "IEM", "Cologne", 1)],
                 },
@@ -2331,6 +2362,7 @@ mod tests {
         let s = ScheduleView {
             days: vec![DayGroup {
                 day_key: "2026-08-12".into(),
+                last_day_key: None,
                 day_label: "Wednesday, August 12".into(),
                 leagues: vec![
                     group(Sport::Cs2, "Esports World Cup", "2026", 2),
@@ -2359,6 +2391,7 @@ mod tests {
         let one = ScheduleView {
             days: vec![DayGroup {
                 day_key: "2026-08-12".into(),
+                last_day_key: None,
                 day_label: "Wednesday, August 12".into(),
                 leagues: vec![group(Sport::Cs2, "Esports World Cup", "2026", 2)],
             }],
@@ -2471,6 +2504,7 @@ mod tests {
     fn day(key: &str, label: &str, ms: &[(i64, &str)]) -> DayGroup {
         DayGroup {
             day_key: key.into(),
+            last_day_key: None,
             day_label: label.into(),
             leagues: vec![LeagueGroup {
                 league: "MSI".into(),
@@ -2498,46 +2532,107 @@ mod tests {
         );
     }
 
-    #[test]
-    fn glue_day_label_leaves_breaks_only_at_commas_and_spaced_dashes() {
-        const WJ: char = '\u{2060}';
-        const NBSP: char = '\u{a0}';
-        assert_eq!(
-            glue_day_label("Wednesday, June 24"),
-            format!("Wednesday, June{NBSP}24")
-        );
-        assert_eq!(
-            glue_day_label("Friday–Saturday, July 3–4"),
-            format!("Friday–{WJ}Saturday, July{NBSP}3–{WJ}4")
-        );
-        assert_eq!(
-            glue_day_label("Friday, June 30 – Saturday, July 1"),
-            format!("Friday, June{NBSP}30{NBSP}– Saturday, July{NBSP}1")
-        );
-        // A label in another shape passes through and wraps as plain text, and
-        // a dash with no word after it gets no joiner.
-        assert_eq!(glue_day_label("Grand Finals"), "Grand Finals");
-        assert_eq!(glue_day_label("July 3–"), format!("July{NBSP}3–"));
-        assert_eq!(glue_day_label(""), "");
+    #[cfg(feature = "ssr")]
+    fn rendered_day_heading(label: &str) -> String {
+        let d = DayGroup {
+            day_key: "2026-07-03".into(),
+            last_day_key: None,
+            day_label: label.into(),
+            leagues: Vec::new(),
+        };
+        let html = day_html(d, "", false, false, HashSet::new(), false);
+        let (_, heading) = html.split_once("<h2").expect("day heading");
+        let (_, content) = heading.split_once('>').expect("heading opening tag");
+        let (content, _) = content.split_once("</h2>").expect("heading closing tag");
+        content.to_owned()
     }
 
     #[cfg(feature = "ssr")]
     #[test]
-    fn day_heading_renders_its_label_glued() {
-        let d = DayGroup {
-            day_key: "2026-07-03".into(),
-            day_label: "Friday–Saturday, July 3–4".into(),
-            leagues: vec![group(Sport::Cs2, "IEM", "Cologne", 1)],
-        };
-        let html = day_html(d, HashSet::new(), false);
-        assert!(
-            html.contains("Friday–\u{2060}Saturday, July\u{a0}3–\u{2060}4"),
-            "heading label not glued in:\n{html}"
-        );
+    fn day_heading_renders_clean_date_text() {
+        for label in [
+            "Friday–Saturday, July 3–4",
+            "Friday, June 30 – Saturday, July 1",
+            "Wednesday, June 24",
+        ] {
+            let html = rendered_day_heading(label);
+            assert!(!html.contains(['\u{2060}', '\u{a0}']), "{html:?}");
+            // The fixture text needs no HTML decoding. Skip tags and Leptos'
+            // hydration markers while preserving the original spaces.
+            let text: String = html
+                .split('<')
+                .map(|part| part.split_once('>').map_or(part, |(_, text)| text))
+                .collect();
+            assert_eq!(text, label);
+        }
     }
 
+    #[cfg(feature = "ssr")]
     #[test]
-    fn chain_single_event_merges_a_night_across_midnight() {
+    fn day_heading_keeps_date_fragments_together() {
+        for (label, fragments) in [
+            ("Wednesday, June 24", &["Wednesday,", "June 24"][..]),
+            (
+                "Friday–Saturday, July 3–4",
+                &["Friday–Saturday,", "July 3–4"],
+            ),
+            (
+                "Friday, June 30 – Saturday, July 1",
+                &["Friday,", "June 30 –", "Saturday,", "July 1"],
+            ),
+        ] {
+            let html = rendered_day_heading(label);
+            let expected = fragments
+                .iter()
+                .map(|part| format!(r#"<span class="day-label-part">{part}</span>"#))
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(html.contains(&expected), "expected {expected} in {html}");
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn day_heading_leaves_empty_and_non_date_labels_as_plain_text() {
+        for label in ["", "Grand Finals", "Day 2"] {
+            let html = rendered_day_heading(label).replace("<!>", "");
+            assert_eq!(html, label);
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn day_heading_highlights_both_saturday_groups() {
+        let days = chain_single_event_days(friday_saturday_days());
+        assert_eq!(days.len(), 2);
+        for (today, expected) in [("2026-07-04", "day-today"), ("2026-07-05", "day-past")] {
+            for (i, day) in days.iter().enumerate() {
+                let is_first = i == 0;
+                let html = day_html(day.clone(), today, is_first, true, HashSet::new(), false);
+                let (_, heading) = html.split_once("<h2").expect("day heading");
+                let (tag, _) = heading.split_once('>').expect("heading opening tag");
+                assert!(
+                    tag.contains(&format!(" {expected}")),
+                    "with today={today}, {} heading should have {expected}: <h2{tag}>",
+                    day.day_label
+                );
+                if is_first {
+                    assert!(html.contains(r#"id="day-2026-07-03""#));
+                    let wrapper = if today == "2026-07-04" {
+                        r#"<div class="day-head day-today">"#
+                    } else {
+                        r#"<div class="day-head">"#
+                    };
+                    assert!(
+                        html.contains(wrapper),
+                        "with today={today}, expected {wrapper}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn friday_saturday_days() -> Vec<DayGroup> {
         let h = 3_600_000i64;
         let fri8 = 1_000_000_000_000i64;
         // Calendar-grouped input: Fri {8pm}, Sat {1am, 8pm}.
@@ -2553,7 +2648,12 @@ mod tests {
             ),
         ];
         days[0].leagues[0].event_url = "https://example.com/msi".into();
-        let out = chain_single_event_days(days);
+        days
+    }
+
+    #[test]
+    fn chain_single_event_merges_a_night_across_midnight() {
+        let out = chain_single_event_days(friday_saturday_days());
         assert_eq!(out.len(), 2, "Fri8pm+Sat1am chain; Sat8pm is a new night");
         for night in &out {
             let lg = &night.leagues[0];
@@ -2569,6 +2669,8 @@ mod tests {
         assert_eq!(out[0].leagues[0].matches.len(), 2);
         assert_eq!(out[0].day_key, "2026-07-03");
         assert_eq!(out[0].day_label, "Friday–Saturday, July 3–4");
+        assert_eq!(out[0].last_day_key.as_deref(), Some("2026-07-04"));
+        assert_eq!(out[1].last_day_key, None);
         assert_eq!(out[1].leagues[0].matches.len(), 1);
         assert_eq!(out[1].day_label, "Saturday, July 4");
     }
@@ -2647,6 +2749,7 @@ mod tests {
         };
         DayGroup {
             day_key: "2026-06-21".into(),
+            last_day_key: None,
             day_label: "Sunday, June 21".into(),
             leagues: vec![LeagueGroup {
                 league: "LCK".into(),
@@ -2753,6 +2856,19 @@ mod tests {
         let before = key("2026-06-21");
         d.day_label = "Sunday–Monday, June 21–22".into();
         assert_ne!(day_content_hash(&d, "2026-06-21"), before);
+
+        let mut span = day(
+            "2026-12-31",
+            "Thursday, December 31 – Saturday, January 2",
+            &[],
+        );
+        span.last_day_key = Some("2027-01-02".into());
+        assert_eq!(day_class(&span, ""), "day-title");
+        assert_eq!(day_class(&span, "2026-12-30"), "day-title");
+        let key = |today| day_content_hash(&span, today);
+        assert_eq!(key("2026-12-31"), key("2027-01-01"));
+        assert_eq!(key("2027-01-01"), key("2027-01-02"));
+        assert_ne!(key("2027-01-02"), key("2027-01-03"));
     }
 
     /// Render an already-mounted row's own data against the updated schedule
@@ -3004,7 +3120,14 @@ mod tests {
     /// do (not event mode), with Web Push on or off. Provides the contexts the
     /// head and row ★s read, and the `<Router>` the title link needs.
     #[cfg(feature = "ssr")]
-    fn day_html(d: DayGroup, editions: HashSet<(Sport, String, String)>, push: bool) -> String {
+    fn day_html(
+        d: DayGroup,
+        today: &str,
+        is_first: bool,
+        show_earlier: bool,
+        editions: HashSet<(Sport, String, String)>,
+        push: bool,
+    ) -> String {
         use leptos_router::{components::Router, location::RequestUrl};
         use std::collections::BTreeMap;
         Owner::new().with(|| {
@@ -3016,9 +3139,14 @@ mod tests {
             provide_context(Excluded(RwSignal::new(HashSet::new())));
             provide_context(GlobalTimers(RwSignal::new(Vec::new())));
             provide_context(Overrides(RwSignal::new(BTreeMap::new())));
-            let today = StoredValue::new(String::new());
-            view! { <Router>{render_day(d, false, today, &editions, false, false, push)}</Router> }
-                .to_html()
+            provide_context(DateRange(RwSignal::new(None)));
+            provide_context(EarlierDays(RwSignal::new(0)));
+            provide_context(LaterDays(RwSignal::new(0)));
+            let today = StoredValue::new(today.to_string());
+            view! {
+                <Router>{render_day(d, is_first, today, &editions, false, show_earlier, push)}</Router>
+            }
+            .to_html()
         })
     }
 
@@ -3067,6 +3195,7 @@ mod tests {
         let editions: HashSet<_> = [(Sport::Lol, "MSI".to_string(), "2026".to_string())].into();
         let d = DayGroup {
             day_key: "2026-07-03".into(),
+            last_day_key: None,
             day_label: "Friday, July 3".into(),
             leagues: vec![over, upcoming],
         };
@@ -3076,7 +3205,7 @@ mod tests {
 
         // Push on: the finished edition keeps the spacer and the upcoming one
         // shows the live ★.
-        let on = day_html(d.clone(), editions.clone(), true);
+        let on = day_html(d.clone(), "", false, false, editions.clone(), true);
         let slots = head_slots(&on);
         assert_eq!(slots.len(), 2, "two league heads in:\n{on}");
         assert!(
@@ -3096,7 +3225,7 @@ mod tests {
         // Push off: nothing to subscribe with, so both heads hold the invisible
         // spacer. Leaving the slot empty, or hiding the ★ with `display: none`,
         // would collapse it.
-        let off = day_html(d, editions, false);
+        let off = day_html(d, "", false, false, editions, false);
         let slots = head_slots(&off);
         assert!(
             slots.len() == 2 && slots.iter().all(|s| s.as_ref().is_some_and(spacer)),

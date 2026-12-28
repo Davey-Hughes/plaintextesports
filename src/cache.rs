@@ -4177,6 +4177,7 @@ fn group_by(mut views: Vec<MatchView>, tz: &TimeZone, chain: bool) -> Vec<DayGro
         if start_new {
             days.push(DayGroup {
                 day_key: date.to_string(),
+                last_day_key: None,
                 day_label: String::new(),
                 leagues: Vec::new(),
             });
@@ -4219,7 +4220,10 @@ fn group_by(mut views: Vec<MatchView>, tz: &TimeZone, chain: bool) -> Vec<DayGro
                 let ts = Timestamp::from_millisecond(ms).unwrap_or_else(|_| Timestamp::now());
                 tz.to_datetime(ts).date()
             };
-            day.day_label = day_span_label(local_date(lo), local_date(hi));
+            let first = local_date(lo);
+            let last = local_date(hi);
+            day.day_label = day_span_label(first, last);
+            day.last_day_key = (first != last).then(|| last.to_string());
         }
         for lg in &mut day.leagues {
             let first = lg.matches.first().map_or_default(|m| m.best_of.clone());
@@ -9117,6 +9121,8 @@ mod tests {
             "keyed on the chain's start date"
         );
         assert_eq!(days[0].day_label, "Friday–Saturday, July 3–4");
+        assert_eq!(days[0].last_day_key.as_deref(), Some("2026-07-04"));
+        assert_eq!(days[1].last_day_key, None);
         assert_eq!(days[1].leagues[0].matches.len(), 1);
         assert_eq!(days[1].day_label, "Saturday, July 4");
     }

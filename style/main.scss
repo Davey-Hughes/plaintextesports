@@ -756,6 +756,10 @@ a {
   scroll-margin-top: 4.5rem;
 }
 
+.day-label-part {
+  white-space: nowrap;
+}
+
 .day-title {
   font-size: 13px;
   font-weight: 700;
@@ -781,10 +785,17 @@ a {
     cursor: pointer;
   }
 
-  &.day-share:hover::after {
-    content: " #";
+  // Reserve the hint's width to keep the click target still. The nonbreaking
+  // space keeps the hint with the date when the title wraps.
+  &.day-share::after {
+    content: "\00a0#";
     color: var(--muted);
     font-weight: 400;
+    visibility: hidden;
+  }
+
+  &.day-share:hover::after {
+    visibility: visible;
   }
 }
 
@@ -815,7 +826,7 @@ a {
 
   // The row draws the underline in place of the title, so it takes over
   // today's accent colour too.
-  &:has(> .day-today) {
+  &.day-today {
     border-bottom-color: var(--accent);
   }
 

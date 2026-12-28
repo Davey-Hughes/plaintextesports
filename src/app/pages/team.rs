@@ -145,6 +145,7 @@ mod tests {
         };
         DayGroup {
             day_key: day_key.to_string(),
+            last_day_key: None,
             day_label: day_key.to_string(),
             leagues: vec![LeagueGroup {
                 league: "NHL".to_string(),

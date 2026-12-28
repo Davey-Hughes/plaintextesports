@@ -485,8 +485,11 @@ pub struct LeagueGroup {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DayGroup {
-    /// ISO date in the display timezone, e.g. "2026-06-21".
+    /// First ISO date in the display timezone, e.g. "2026-06-21".
     pub day_key: String,
+    /// Last ISO date in the display timezone, when different from the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_day_key: Option<String>,
     /// Human label, e.g. "Sunday, June 21".
     pub day_label: String,
     pub leagues: Vec<LeagueGroup>,

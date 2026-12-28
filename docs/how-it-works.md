@@ -122,3 +122,10 @@ unconfirmed round can still hold its place as the current round after local
 midnight even when its row no longer appears on the homepage. A TFT date-only
 row carries over only with a stored live status. A page for a single day or a date
 range lists a match only on the day it started.
+
+Every schedule heading whose date or date range includes today in your time zone
+is highlighted. An overnight group and a separate group later that day can both
+be highlighted. A heading turns grey once its last date has passed.
+
+When the first heading and its "‹ earlier" control do not fit on one line, the
+control moves to its own line above the heading, aligned to the right.
