@@ -1155,9 +1155,13 @@ pub(crate) fn SeriesRow(game: SeriesGame) -> impl IntoView {
     } = game;
     let status_class = status.row_class();
     let badge = status.badge();
-    let has = score_a.is_some() && score_b.is_some();
-    let played = matches!(status, MatchStatus::Live | MatchStatus::Finished) && has;
-    let (win_a, win_b) = (winner == "a", winner == "b");
+    let score = RowScore {
+        points: score_a.zip(score_b),
+        win_a: winner == "a",
+        win_b: winner == "b",
+    };
+    let played =
+        matches!(status, MatchStatus::Live | MatchStatus::Finished) && score.points.is_some();
 
     // This game's own reveal (global toggle OR this game individually revealed),
     // shared with the schedule via the per-match set keyed on its uid. Series
@@ -1174,7 +1178,7 @@ pub(crate) fn SeriesRow(game: SeriesGame) -> impl IntoView {
         badge,
         None,
         None,
-        played,
+        Signal::derive(move || played),
     );
 
     // Each row leads with its date and start time on one line, both in the
@@ -1198,13 +1202,9 @@ pub(crate) fn SeriesRow(game: SeriesGame) -> impl IntoView {
         {when_view}
         {versus_row(
             reveal,
-            win_a,
-            win_b,
-            has,
+            Signal::derive(move || score),
             view! { {team_a} }.into_any(),
             view! { {team_b} }.into_any(),
-            score_a,
-            score_b,
             "at".to_string(),
         )}
         {meta_view}

@@ -366,7 +366,7 @@ pub(crate) fn LeagueChips(
 
 /// One day ready for the homepage's keyed `<For>`: the `DayGroup` plus a
 /// content-sensitive `key`. The key covers what the day draws ([`day_content_hash`],
-/// which says why a live game's clock is not in it), its position (first day hosts
+/// which explains how rows update scores and clocks), its position (first day hosts
 /// the "earlier" control), and the cross-day "editions with an upcoming session"
 /// set (a head ★ on a finished day depends on a later day) — so `<For>` re-renders
 /// exactly the days that changed on a filter toggle or refresh and reuses the rest,
@@ -453,26 +453,47 @@ fn editions_signature(e: &HashSet<(Sport, String, String)>) -> u64 {
         .fold(0u64, |a, b| a ^ b)
 }
 
-/// The schedule the home and day pages draw. A live row whose score is showing
-/// reads its place in the game ("Q2 4:08") from here, so a clock tick changes that
-/// one text and nothing else in the day list.
+/// The schedule the home and day pages draw. Retained rows read their scores
+/// and live detail from it on refresh.
 #[derive(Clone, Copy)]
-struct PageSchedule(Resource<Result<ScheduleView, ServerFnError>>);
+struct PageSchedule(Memo<HashMap<(Sport, i64), (RowScore, String)>>);
 
 impl PageSchedule {
-    /// The `live_detail` of one match, `None` when the schedule doesn't have it.
-    /// Ids are only unique within a sport.
-    fn live_detail(self, sport: Sport, id: i64) -> Option<String> {
-        // Borrowed: every showing live row asks on every refresh, and `.get()`
-        // would clone the whole schedule for each.
-        self.0.with(|r| {
-            let s = r.as_ref()?.as_ref().ok()?;
-            s.days
-                .iter()
-                .flat_map(|d| &d.leagues)
-                .flat_map(|lg| &lg.matches)
-                .find(|m| m.id == id && m.sport == sport)
-                .map(|m| m.live_detail.clone())
+    fn new(resource: Resource<Result<ScheduleView, ServerFnError>>) -> Self {
+        // Index the row data once per refresh without cloning the schedule.
+        Self(Memo::new(move |_| {
+            resource
+                .map(|result| {
+                    let mut matches = HashMap::new();
+                    if let Ok(schedule) = result {
+                        for m in schedule
+                            .days
+                            .iter()
+                            .flat_map(|d| &d.leagues)
+                            .flat_map(|lg| &lg.matches)
+                        {
+                            matches
+                                .entry((m.sport, m.id))
+                                .or_insert_with(|| (m.into(), m.live_detail.clone()));
+                        }
+                    }
+                    matches
+                })
+                .unwrap_or_default()
+        }))
+    }
+
+    /// IDs are unique within a sport.
+    fn with_match<T>(
+        self,
+        sport: Sport,
+        id: i64,
+        read: impl FnOnce(RowScore, &str) -> T,
+    ) -> Option<T> {
+        self.0.with(|matches| {
+            matches
+                .get(&(sport, id))
+                .map(|(score, detail)| read(*score, detail))
         })
     }
 }
@@ -482,9 +503,9 @@ impl PageSchedule {
 /// left out here goes stale on screen. The time labels are in it because the
 /// viewer's 12h/24h clock and timezone re-format them.
 ///
-/// `live_detail` is left out on purpose. It changes on almost every refresh of a
-/// live game, and a new key replaces the whole day, taking keyboard focus and
-/// selected text with it. The rows read it from [`PageSchedule`] instead.
+/// Scores, winners and live detail update through [`PageSchedule`]. Putting
+/// those fields in the key would replace the whole day on a scoring or clock
+/// update, taking keyboard focus and selected text with it.
 fn day_content_hash(d: &DayGroup, today: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -505,8 +526,6 @@ fn day_content_hash(d: &DayGroup, today: &str) -> u64 {
                 team.label.hash(&mut h);
                 team.abbrev.hash(&mut h);
                 team.name.hash(&mut h);
-                team.score.hash(&mut h);
-                team.winner.hash(&mut h);
             }
             // Time-format/timezone-dependent display strings (the reveal-on-click
             // venue time included, so it too refreshes after a toggle).
@@ -896,7 +915,7 @@ pub(crate) fn ScheduleSection(
             single_tft_event.set(ev);
         }
     });
-    provide_context(PageSchedule(resource));
+    provide_context(PageSchedule::new(resource));
     // The team sports show their division/group tables; the motorsport series
     // (F1/WRC/WEC/MotoGP) have no such tables — they get championship standings
     // instead (handled below), so they're excluded here.
@@ -1959,11 +1978,9 @@ pub(crate) fn row_reveal(
     (reveal, toggle)
 }
 
-/// A row's status/score meta cell. When `revealable` (the row has a score hidden
-/// behind the spoiler), the badge cluster is the clickable reveal control;
-/// otherwise it's static. `bo` is the optional best-of label beside the badge
-/// (matches only); `detail` is where a live game is ("Q2 4:08"), shown only
-/// while the score is revealed — an "OT" or "SO" would give away a tie.
+/// A row's status/score meta cell. Keep the badge cluster mounted while the
+/// score comes and goes; it's clickable only when a score is available.
+/// `detail` contains only live detail the viewer has revealed.
 // Each argument is a separate piece of the cell; a struct would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reveal_meta(
@@ -1973,53 +1990,43 @@ pub(crate) fn reveal_meta(
     status_class: &str,
     badge: &'static str,
     bo: Option<String>,
-    detail: Option<Signal<String>>,
-    revealable: bool,
-) -> AnyView {
-    let noun = if matches!(status, MatchStatus::Live) {
-        "live score"
+    detail: Option<Memo<Option<String>>>,
+    revealable: Signal<bool>,
+) -> impl IntoView {
+    let (show_title, hide_title) = if status == MatchStatus::Live {
+        ("Show the live score", "Hide the live score")
     } else {
-        "final score"
+        ("Show the final score", "Hide the final score")
     };
-    let show_title = format!("Show the {noun}");
-    let hide_title = format!("Hide the {noun}");
     let badge_cls = format!("row-badge {status_class}");
     let bo_span = bo
         .filter(|s| !s.is_empty())
         .map(|b| view! { <span class="row-bo">{b}</span> });
     let detail_span = detail.map(|detail| {
         move || {
-            reveal
+            detail
                 .get()
-                .then(|| detail.get())
-                .filter(|d| !d.is_empty())
                 .map(|d| view! { <span class="row-detail">{d}</span> })
         }
     });
-    if revealable {
-        view! {
-            <span class="row-meta">
-                <span
-                    class="reveal-meta"
-                    class:on=move || reveal.get()
-                    title=move || if reveal.get() { hide_title.clone() } else { show_title.clone() }
-                    on:click=toggle
-                >
-                    <span class=badge_cls>{badge}</span>
-                    {bo_span}
-                    {detail_span}
-                </span>
-            </span>
-        }
-        .into_any()
-    } else {
-        view! {
-            <span class="row-meta">
+    view! {
+        <span class="row-meta">
+            <span
+                class:reveal-meta=move || revealable.get()
+                class:on=move || revealable.get() && reveal.get()
+                style=move || (!revealable.get()).then_some("display: contents")
+                title=move || revealable.get().then(|| if reveal.get() { hide_title } else { show_title })
+                on:click=move |ev| {
+                    if revealable.get_untracked() {
+                        toggle(ev);
+                    }
+                }
+            >
                 <span class=badge_cls>{badge}</span>
                 {bo_span}
+                {detail_span}
             </span>
-        }
-        .into_any()
+        </span>
     }
 }
 
@@ -2037,42 +2044,57 @@ pub(crate) fn status_bar(status: MatchStatus) -> AnyView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RowScore {
+    pub(crate) points: Option<(i64, i64)>,
+    pub(crate) win_a: bool,
+    pub(crate) win_b: bool,
+}
+
+impl From<&MatchView> for RowScore {
+    fn from(m: &MatchView) -> Self {
+        Self {
+            points: m.team_a.score.zip(m.team_b.score),
+            win_a: m.team_a.winner,
+            win_b: m.team_b.winner,
+        }
+    }
+}
+
 /// The "team A — score/sep — team B" middle of a two-sided row, with the reactive
 /// winner/loser/scored classes. `a`/`b` are the rendered team cells; `sep` is the
 /// unrevealed middle ("vs"/"at"/…).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn versus_row(
     reveal: Memo<bool>,
-    win_a: bool,
-    win_b: bool,
-    has: bool,
+    score: Signal<RowScore>,
     a: AnyView,
     b: AnyView,
-    score_a: Option<i64>,
-    score_b: Option<i64>,
     sep: String,
 ) -> impl IntoView {
+    let shown = Memo::new(move |_| {
+        reveal
+            .get()
+            .then(|| score.get())
+            .filter(|s| s.points.is_some())
+    });
     view! {
         <span
             class="row-team row-a"
-            class:winner=move || reveal.get() && win_a
-            class:loser=move || reveal.get() && win_b
+            class:winner=move || shown.get().is_some_and(|s| s.win_a)
+            class:loser=move || shown.get().is_some_and(|s| s.win_b)
         >
             {a}
         </span>
-        <span class="row-mid" class:scored=move || reveal.get() && has>
+        <span class="row-mid" class:scored=move || shown.get().is_some()>
             {move || {
-                if reveal.get() && has {
-                    format!("{} \u{2013} {}", score_a.unwrap_or(0), score_b.unwrap_or(0))
-                } else {
-                    sep.clone()
-                }
+                shown.get().and_then(|s| s.points)
+                    .map_or_else(|| sep.clone(), |(a, b)| format!("{a} \u{2013} {b}"))
             }}
         </span>
         <span
             class="row-team row-b"
-            class:winner=move || reveal.get() && win_b
-            class:loser=move || reveal.get() && win_a
+            class:winner=move || shown.get().is_some_and(|s| s.win_b)
+            class:loser=move || shown.get().is_some_and(|s| s.win_a)
         >
             {b}
         </span>
@@ -2085,11 +2107,7 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
     let status_class = m.status.row_class();
     let badge = m.status.badge();
 
-    let sa = m.team_a.score;
-    let sb = m.team_b.score;
-    let has = sa.is_some() && sb.is_some();
-    let win_a = m.team_a.winner;
-    let win_b = m.team_b.winner;
+    let own_score = RowScore::from(&m);
     let sep = versus_sep(m.sport);
     let bo = if show_bo { m.best_of } else { String::new() };
 
@@ -2105,16 +2123,22 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
     // The match's own start time is its reveal "end" (matches are short; a week's
     // grace absorbs the duration).
     let (reveal, toggle_reveal) = row_reveal(&muid, m.begin_at_ms);
-    // The row's own copy is for the event and team pages, which have no
-    // `PageSchedule` and rebuild their rows on every refresh.
-    let detail = matches!(m.status, MatchStatus::Live).then(|| {
-        let page = use_context::<PageSchedule>();
-        let (sport, id, own) = (m.sport, m.id, m.live_detail.clone());
-        Signal::derive(move || {
-            page.and_then(|p| p.live_detail(sport, id))
-                .unwrap_or_else(|| own.clone())
-        })
+    // Share the lookup among the score, styling and reveal control. The row's
+    // own data is the fallback on event and team pages without PageSchedule.
+    let page = use_context::<PageSchedule>();
+    let (sport, id, live, own_detail) =
+        (m.sport, m.id, m.status == MatchStatus::Live, m.live_detail);
+    let current = Memo::new(move |_| {
+        let project = |score: RowScore, detail: &str| {
+            let detail = (live && score.points.is_some() && reveal.get() && !detail.is_empty())
+                .then(|| detail.to_owned());
+            (score, detail)
+        };
+        page.and_then(|p| p.with_match(sport, id, project))
+            .unwrap_or_else(|| project(own_score, &own_detail))
     });
+    let score = Signal::derive(move || current.with(|(score, _)| *score));
+    let detail = live.then(|| Memo::new(move |_| current.with(|(_, detail)| detail.clone())));
     // The bo rides beside the badge (only when present, so the reveal underline
     // doesn't extend into an empty cell on uniform events). Score-less rows
     // (upcoming, or a live match still at the 0-0 placeholder) get a static meta.
@@ -2126,7 +2150,7 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
         badge,
         Some(bo),
         detail,
-        has,
+        Signal::derive(move || score.get().points.is_some()),
     );
 
     // The time can toggle to also show the local time at the venue (MLB stadiums
@@ -2155,13 +2179,9 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
             {time_view}
             {versus_row(
                 reveal,
-                win_a,
-                win_b,
-                has,
+                score,
                 team_cell(m.team_a.label, m.team_a.abbrev),
                 team_cell(m.team_b.label, m.team_b.abbrev),
-                sa,
-                sb,
                 sep.to_string(),
             )}
             {meta_view}
@@ -2657,7 +2677,7 @@ mod tests {
     }
 
     #[test]
-    fn day_key_follows_what_a_row_shows_except_the_live_detail() {
+    fn day_key_follows_static_row_content() {
         type Change<'a> = &'a dyn Fn(&mut MatchView);
         let base = day_with_time("18:00", "");
         let key = |change: Change| {
@@ -2671,16 +2691,56 @@ mod tests {
             ("opponent", &|m| m.team_b.label = "C".into()),
             ("opponent's short name", &|m| m.team_b.abbrev = "C".into()),
             ("opponent's full name", &|m| m.team_b.name = "C".into()),
-            ("winner", &|m| m.team_a.winner = true),
+            ("match ID", &|m| m.id += 1),
             ("best-of", &|m| m.best_of = "Bo5".into()),
             ("link", &|m| m.row_href = Some("/event/wrc/x".into())),
-            ("score", &|m| m.team_a.score = Some(1)),
+            ("status", &|m| m.status = MatchStatus::Finished),
         ];
         for (what, change) in changes {
             assert_ne!(key(change), same, "a new {what} must redraw the day");
         }
-        // A clock tick must not replace the day under the reader.
-        assert_eq!(key(&|m| m.live_detail = "Q2 4:08".into()), same);
+        let mut live = base;
+        live.leagues[0].matches[0].status = MatchStatus::Live;
+        let live_key = day_content_hash(&live, "");
+        live.leagues[0].matches[0].status = MatchStatus::Finished;
+        assert_ne!(day_content_hash(&live, ""), live_key);
+    }
+
+    #[test]
+    fn day_key_ignores_live_values_and_final_corrections() {
+        type Change<'a> = &'a dyn Fn(&mut MatchView);
+        let changes: [(&str, Change); 6] = [
+            ("clock tick", &|m| m.live_detail = "Q2 4:08".into()),
+            ("first score", &|m| m.team_a.score = Some(2)),
+            ("second score", &|m| m.team_b.score = Some(3)),
+            ("missing score", &|m| m.team_b.score = None),
+            ("winner reversed", &|m| {
+                m.team_a.winner = false;
+                m.team_b.winner = true;
+            }),
+            ("winner cleared", &|m| m.team_a.winner = false),
+        ];
+        let mut replaced = Vec::new();
+        for status in [MatchStatus::Live, MatchStatus::Finished] {
+            let mut day = day_with_time("18:00", "");
+            let m = &mut day.leagues[0].matches[0];
+            m.status = status;
+            m.team_a.score = Some(1);
+            m.team_b.score = Some(1);
+            m.team_a.winner = true;
+            let key = day_content_hash(&day, "");
+            for (what, change) in changes {
+                let mut updated = day.clone();
+                change(&mut updated.leagues[0].matches[0]);
+                if day_content_hash(&updated, "") != key {
+                    replaced.push((status, what));
+                }
+            }
+        }
+        assert!(
+            replaced.is_empty(),
+            "these updates replace the day: {replaced:?}"
+        );
     }
 
     #[test]
@@ -2695,29 +2755,42 @@ mod tests {
         assert_ne!(day_content_hash(&d, "2026-06-21"), before);
     }
 
-    /// One live row, its own detail "Q2 4:08", as the server draws it. `page` is its
-    /// detail in the schedule of the [`ScheduleSection`] around it, if there is one.
+    /// Render an already-mounted row's own data against the updated schedule
+    /// provided by [`ScheduleSection`].
     #[cfg(feature = "ssr")]
-    async fn live_row_html(page: Option<&str>, revealed: bool) -> String {
+    async fn row_html(
+        status: MatchStatus,
+        own_scores: (Option<i64>, Option<i64>),
+        update: Option<&dyn Fn(&mut MatchView)>,
+        revealed: bool,
+    ) -> String {
         // The resource needs an executor; another test may have set it already.
         let _ = any_spawner::Executor::init_tokio();
         let mut day = day_with_time("18:00", "");
         let row = &mut day.leagues[0].matches[0];
-        row.status = MatchStatus::Live;
+        row.status = status;
         row.live_detail = "Q2 4:08".into();
-        row.team_a.score = Some(1);
-        row.team_b.score = Some(1);
+        (row.team_a.score, row.team_b.score) = own_scores;
+        row.team_a.winner = status == MatchStatus::Finished;
         let m = row.clone();
         let owner = Owner::new();
         owner.set();
         provide_context(ShowScores(RwSignal::new(revealed)));
-        if let Some(detail) = page {
-            row.live_detail = detail.into();
+        if let Some(update) = update {
+            update(row);
             // Ahead of the row, so matching on the id or the sport alone finds these.
             let other = |id, sport| MatchView {
                 id,
                 sport,
                 live_detail: "another game's".into(),
+                team_a: TeamView {
+                    score: Some(8),
+                    ..m.team_a.clone()
+                },
+                team_b: TeamView {
+                    score: Some(9),
+                    ..m.team_b.clone()
+                },
                 ..m.clone()
             };
             let others = [other(m.id, Sport::Cs2), other(m.id + 1, m.sport)];
@@ -2738,25 +2811,179 @@ mod tests {
     }
 
     #[cfg(feature = "ssr")]
+    async fn live_row_html(page: Option<&dyn Fn(&mut MatchView)>, revealed: bool) -> String {
+        row_html(MatchStatus::Live, (Some(1), Some(1)), page, revealed).await
+    }
+
+    #[cfg(feature = "ssr")]
+    fn team_has_class(html: &str, side: char, class: &str) -> bool {
+        let (_, tail) = html
+            .split_once(&format!(r#"class="row-team row-{side}"#))
+            .expect("the team cell is present");
+        tail.split('"')
+            .next()
+            .is_some_and(|classes| classes.split_whitespace().any(|token| token == class))
+    }
+
+    #[cfg(feature = "ssr")]
     #[tokio::test]
     async fn a_live_row_shows_the_pages_detail_and_only_once_revealed() {
         let own = live_row_html(None, true).await;
         assert!(own.contains("Q2 4:08"), "no page schedule:\n{own}");
-        let ticked = live_row_html(Some("OT 1:30"), true).await;
+        let overtime = |m: &mut MatchView| m.live_detail = "OT 1:30".into();
+        let ticked = live_row_html(Some(&overtime), true).await;
         assert!(
             ticked.contains("OT 1:30") && !ticked.contains("Q2 4:08"),
             "the page's detail replaces the row's own:\n{ticked}"
         );
         // The source can blank the detail between periods.
-        let blank = live_row_html(Some(""), true).await;
+        let blank = live_row_html(Some(&|m| m.live_detail.clear()), true).await;
         assert!(!blank.contains("row-detail"), "{blank}");
-        for page in [None, Some("OT 1:30")] {
+        for page in [None, Some(&overtime as &dyn Fn(&mut MatchView))] {
             let hidden = live_row_html(page, false).await;
             assert!(
                 !hidden.contains("row-detail"),
                 "a hidden score hides its detail:\n{hidden}"
             );
         }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_revealed_live_row_shows_both_current_scores() {
+        let html = live_row_html(
+            Some(&|m| {
+                m.team_a.score = Some(2);
+                m.team_b.score = Some(3);
+            }),
+            true,
+        )
+        .await;
+        assert!(html.contains("2 – 3"), "current score missing:\n{html}");
+        assert!(html.contains(r#"class="row-mid scored""#), "{html}");
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_live_row_with_new_scores_gains_a_reveal_control() {
+        let html = row_html(
+            MatchStatus::Live,
+            (None, None),
+            Some(&|m| {
+                m.team_a.score = Some(2);
+                m.team_b.score = Some(3);
+            }),
+            false,
+        )
+        .await;
+        assert!(html.contains(r#"title="Show the live score""#), "{html}");
+        assert!(!html.contains("2 – 3"), "{html}");
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_live_row_missing_either_score_loses_reveal_and_overtime() {
+        let mut stale = Vec::new();
+        for (a, b) in [(None, Some(3)), (Some(2), None)] {
+            let html = live_row_html(
+                Some(&|m| {
+                    (m.team_a.score, m.team_b.score) = (a, b);
+                    m.team_a.winner = true;
+                    m.live_detail = "OT 1:30".into();
+                }),
+                true,
+            )
+            .await;
+            if ["reveal-meta", "scored", "winner", "loser", "OT 1:30"]
+                .iter()
+                .any(|spoiler| html.contains(spoiler))
+            {
+                stale.push(((a, b), html));
+            }
+        }
+        assert!(
+            stale.is_empty(),
+            "missing scores must hide spoilers: {stale:#?}"
+        );
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_hidden_live_row_does_not_expose_current_scores_or_winners() {
+        let html = live_row_html(
+            Some(&|m| {
+                m.team_a.score = Some(2);
+                m.team_b.score = Some(3);
+                m.team_b.winner = true;
+                m.live_detail = "OT 1:30".into();
+            }),
+            false,
+        )
+        .await;
+        assert!(html.contains(r#"title="Show the live score""#), "{html}");
+        for spoiler in ["2 – 3", "scored", "winner", "loser", "OT 1:30"] {
+            assert!(!html.contains(spoiler), "leaked {spoiler}:\n{html}");
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_final_row_without_page_context_shows_its_own_result() {
+        let html = row_html(MatchStatus::Finished, (Some(1), Some(1)), None, true).await;
+        assert!(html.contains("1 – 1"), "{html}");
+        assert!(team_has_class(&html, 'a', "winner"), "{html}");
+        assert!(team_has_class(&html, 'b', "loser"), "{html}");
+        assert!(html.contains(r#"title="Hide the final score""#), "{html}");
+        assert!(!html.contains("row-detail"), "{html}");
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_final_row_shows_a_corrected_score() {
+        let html = row_html(
+            MatchStatus::Finished,
+            (Some(1), Some(1)),
+            Some(&|m| {
+                m.team_a.score = Some(3);
+                m.team_b.score = Some(2);
+            }),
+            true,
+        )
+        .await;
+        assert!(html.contains("3 – 2"), "corrected score missing:\n{html}");
+    }
+
+    #[cfg(feature = "ssr")]
+    #[tokio::test]
+    async fn a_final_row_can_reverse_or_clear_the_winner_without_a_score_change() {
+        let reversed = row_html(
+            MatchStatus::Finished,
+            (Some(1), Some(1)),
+            Some(&|m| {
+                m.team_a.winner = false;
+                m.team_b.winner = true;
+            }),
+            true,
+        )
+        .await;
+        let cleared = row_html(
+            MatchStatus::Finished,
+            (Some(1), Some(1)),
+            Some(&|m| m.team_a.winner = false),
+            true,
+        )
+        .await;
+        assert!(reversed.contains("1 – 1") && cleared.contains("1 – 1"));
+        assert_eq!(
+            (
+                team_has_class(&reversed, 'a', "loser"),
+                team_has_class(&reversed, 'b', "winner"),
+                cleared.contains("winner"),
+                cleared.contains("loser"),
+            ),
+            (true, true, false, false),
+            "winner reversed:\n{reversed}\nwinner cleared:\n{cleared}",
+        );
     }
 
     #[test]

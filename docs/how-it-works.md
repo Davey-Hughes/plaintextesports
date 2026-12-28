@@ -15,7 +15,10 @@ Back to the [README](../README.md).
   scoreboard every `live_poll_secs` (default 10 s) and patches score, status and
   a period/clock label (`Q2 4:08`, `P1 INT`, `Bot 4th`) in memory. Open pages
   refetch every 15 s while a live game is on screen, so a live score trails the
-  upstream feed by roughly 5–25 s. The label stays hidden with the score.
+  upstream feed by roughly 5–25 s. On the home and day schedules, keyboard focus
+  and selections in unchanged text stay in place when only scores, winner
+  styling or clock values change. Scores, winner styling and live clock labels
+  stay hidden until revealed.
 - Fetching is **depth-aware**: the idle cadence does a *deep scan*, paginating
   the upcoming feed across the whole `UPCOMING_DAYS` window so a tier-1 event is
   found even behind hundreds of low-tier matches; frequent active polls fetch
