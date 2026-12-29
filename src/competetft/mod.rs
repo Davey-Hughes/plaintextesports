@@ -6,7 +6,9 @@ pub mod rsc;
 pub mod sheet;
 
 use crate::feed::{NOON, utc_date};
-use crate::tft::ParsedSession;
+use crate::tft::{
+    LegacySession, ParsedSession, SessionPoll, TournamentPoll, legacy_session_id, session_id,
+};
 use crate::types::{TftBroadcast, TftDayPanel, TftLobbyRound, TftPlacement, TftStreamer};
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -65,7 +67,7 @@ pub fn infer_year(month: u32, day: u32, status: &str, now: Timestamp) -> i32 {
 
 /// The tournament's event name, year-qualified. CompeteTFT names tournaments bare
 /// ("Tactician's Crown") and every set has one, so without the year they collide
-/// across seasons in event URLs, session ids, and enrichment keys. Reads like the
+/// across seasons in event URLs and enrichment keys. Reads like the
 /// other esports events ("Mid-Season Invitational 2026"). The year comes from the
 /// scraped date range (inferred), else the tournament's first broadcast event;
 /// with neither, the bare name is used.
@@ -301,6 +303,55 @@ pub fn split_day_panels(
     out
 }
 
+fn calendar_range(t: &rsc::CompeteTournament, now: Timestamp) -> Option<(Timestamp, i64)> {
+    let dr = t.date_range?;
+    let year = infer_year(dr.start.0, dr.start.1, &t.status, now);
+    let end_year = year + i32::from(dr.end.0 < dr.start.0);
+    let start = ymd(year, dr.start.0, dr.start.1)?;
+    let end = ymd(end_year, dr.end.0, dr.end.1)?;
+    // Nominal noon UTC keeps the calendar day stable for most viewer timezones.
+    let noon = TimeZone::UTC.to_timestamp(start.to_datetime(NOON)).ok()?;
+    Some((noon, i64::from((end - start).get_days()) + 1))
+}
+
+#[allow(clippy::cast_possible_wrap)]
+fn clean_stage_days(t: &rsc::CompeteTournament, span: i64) -> bool {
+    span >= 1
+        && t.stages.len() as i64 == span
+        && t.stages
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == t.stages.len()
+}
+
+fn stage_names(t: &rsc::CompeteTournament) -> Vec<(&str, &str)> {
+    let mut names: Vec<_> = t
+        .stages
+        .iter()
+        .map(|s| (s.stage_id.as_str(), s.title.as_str()))
+        .collect();
+    for (id, name) in &t.stage_names {
+        if !names.iter().any(|(other, _)| other == id) {
+            names.push((id, name));
+        }
+    }
+    names
+}
+
+fn legacy_stage_id(tournament: &str, label: &str, stage_id: Option<&str>) -> i64 {
+    if let Some(stage) = stage_id {
+        legacy_session_id(tournament, &format!("{label}\u{1f}{stage}"))
+    } else {
+        legacy_session_id(tournament, label)
+    }
+}
+
+fn label_repeats(names: &[(&str, &str)], name: &str) -> bool {
+    names.iter().filter(|(_, other)| *other == name).count() > 1
+}
+
 /// Turn a tournament into schedule sessions via the 3-tier date precedence:
 /// (1) broadcast feed (real times), (2) clean per-day map when stage count equals
 /// the range's day span and stage titles are distinct, (3) one tournament-level
@@ -314,18 +365,26 @@ pub fn derive_sessions(
     t: &rsc::CompeteTournament,
     events: &[rsc::CompeteEvent],
     now: Timestamp,
-) -> Vec<crate::tft::ParsedSession> {
+) -> Vec<ParsedSession> {
     let name = tournament_event_name(t, events, now);
     let url = tournament_url(&t.id);
-    let mk = |label: String, begin_at: Timestamp| crate::tft::ParsedSession {
+    let range = calendar_range(t, now);
+    let first_stage_day = range
+        .filter(|&(_, span)| clean_stage_days(t, span))
+        .map(|(start, _)| start);
+    let stage_day =
+        |start: Timestamp, index: usize| start + SignedDuration::from_hours(index as i64 * 24);
+    let mk = |label: String, begin_at: Timestamp, stage_id, legacy_with_stage| ParsedSession {
+        id: session_id(&t.id, stage_id),
+        legacy_id: legacy_stage_id(&name, &label, stage_id.filter(|_| legacy_with_stage)),
         tournament: name.clone(),
         session_label: label,
         begin_at,
         tournament_url: url.clone(),
         streams: Vec::new(),
         status: None,
-        session_key: None,
         date_only: false,
+        nominal_start: None,
     };
 
     // Tier 1: broadcast feed — real per-stage dates + times.
@@ -336,16 +395,7 @@ pub fn derive_sessions(
     feed.retain(|e| stages_seen.insert(e.stage_id.as_str()));
     if !feed.is_empty() {
         // The overview's stage names, tabs first, then `Stage` objects.
-        let mut names: Vec<(&str, &str)> = t
-            .stages
-            .iter()
-            .map(|s| (s.stage_id.as_str(), s.title.as_str()))
-            .collect();
-        for (id, name) in &t.stage_names {
-            if !names.iter().any(|(i, _)| i == id) {
-                names.push((id, name));
-            }
-        }
+        let names = stage_names(t);
         return feed
             .iter()
             .map(|e| {
@@ -354,66 +404,37 @@ pub fn derive_sessions(
                     .find(|(id, _)| *id == e.stage_id)
                     .map(|(_, name)| *name);
                 let label = joined.map_or_else(|| e.event_type.replace('_', " "), str::to_string);
-                // CompeteTFT can reuse a stage name (Regional Finals AMER has two
-                // "Day 2"s), and a stage that joins no name falls back to the
-                // event type. The row id hashes the label, so such a day also
-                // hashes its stage id, or it would merge with the others; a name
-                // used once keeps its bare id. Repeats are counted over the
-                // overview's names, which list every stage up front, so an id
-                // doesn't move as the feed fills in.
-                let repeated =
-                    joined.is_none_or(|n| names.iter().filter(|(_, m)| *m == n).count() > 1);
-                let mut s = mk(label, e.date);
-                if repeated {
-                    s.session_key = Some(format!("{}\u{1f}{}", s.session_label, e.stage_id));
-                }
-                s
+                // The old key included the stage ID for repeated and fallback
+                // labels. Count repeats over all overview names, as before.
+                let repeated = joined.is_none_or(|n| label_repeats(&names, n));
+                let mut row = mk(label, e.date, Some(e.stage_id.as_str()), repeated);
+                row.nominal_start = first_stage_day.and_then(|start| {
+                    t.stages
+                        .iter()
+                        .position(|s| s.stage_id == e.stage_id)
+                        .map(|index| stage_day(start, index))
+                });
+                row
             })
             .collect();
     }
 
     // Tiers 2/3 need a date range.
-    let Some(dr) = t.date_range else {
+    let (Some(dr), Some((start, _))) = (t.date_range, range) else {
         return Vec::new();
-    };
-    let year = infer_year(dr.start.0, dr.start.1, &t.status, now);
-    let end_year = if dr.end.0 < dr.start.0 {
-        year + 1
-    } else {
-        year
-    };
-    let (Some(start_d), Some(end_d)) = (
-        ymd(year, dr.start.0, dr.start.1),
-        ymd(end_year, dr.end.0, dr.end.1),
-    ) else {
-        return Vec::new();
-    };
-    // Nominal noon UTC keeps the calendar day stable for most viewer timezones.
-    let Ok(start) = TimeZone::UTC.to_timestamp(start_d.to_datetime(NOON)) else {
-        return Vec::new();
-    };
-    let span = i64::from((end_d - start_d).get_days()) + 1;
-
-    let distinct = {
-        let mut titles: Vec<&str> = t.stages.iter().map(|s| s.title.as_str()).collect();
-        titles.sort_unstable();
-        let n = titles.len();
-        titles.dedup();
-        titles.len() == n
     };
 
     // Tier 2: clean per-day map.
-    if span >= 1 && t.stages.len() as i64 == span && distinct {
+    if let Some(start) = first_stage_day {
         return t
             .stages
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let mut row = mk(
-                    s.title.clone(),
-                    start + SignedDuration::from_hours((i as i64) * 24),
-                );
+                let noon = stage_day(start, i);
+                let mut row = mk(s.title.clone(), noon, Some(s.stage_id.as_str()), false);
                 row.date_only = true;
+                row.nominal_start = Some(noon);
                 row
             })
             .collect();
@@ -422,10 +443,109 @@ pub fn derive_sessions(
     // Tier 3: one tournament-level row labeled by the range. `begin_at` is the
     // range start, so the clock's fixed live window can't be trusted — carry the
     // scraped tournament status instead.
-    let mut row = mk(range_display(dr), start);
+    let mut row = mk(range_display(dr), start, None, false);
     row.status = tft_status_override(&t.status);
     row.date_only = true;
     vec![row]
+}
+
+/// The current overview can identify a legacy whole-tournament placeholder
+/// only if its range label cannot also have been used by a stage.
+pub(crate) fn tournament_poll(
+    t: &rsc::CompeteTournament,
+    sessions: &[ParsedSession],
+    now: Timestamp,
+) -> Option<TournamentPoll> {
+    let first = sessions.first()?;
+    let range_label = t
+        .date_range
+        .filter(|dr| (1..=12).contains(&dr.start.0) && (1..=12).contains(&dr.end.0))
+        .map(range_display);
+    let legacy_range_id = range_label
+        .as_ref()
+        .map(|label| legacy_session_id(&first.tournament, label));
+    let range_conflicts = range_label.as_ref().is_some_and(|label| {
+        t.stages.iter().any(|s| s.title == *label)
+            || t.stage_names.iter().any(|(_, name)| name == label)
+    });
+    let range_id = session_id(&t.id, None);
+    let names = stage_names(t);
+    // Tier 2 used bare tab titles even when a non-tab Stage repeated a title.
+    let date_only_tabs = calendar_range(t, now)
+        .filter(|&(_, span)| clean_stage_days(t, span))
+        .into_iter()
+        .flat_map(|_| &t.stages);
+    // A partial broadcast poll can omit a stage the overview still names.
+    let legacy_claims = sessions
+        .iter()
+        .map(|s| s.legacy_id)
+        .chain(legacy_range_id)
+        .chain(names.iter().map(|&(id, label)| {
+            legacy_stage_id(
+                &first.tournament,
+                label,
+                label_repeats(&names, label).then_some(id),
+            )
+        }))
+        .chain(date_only_tabs.map(|tab| legacy_stage_id(&first.tournament, &tab.title, None)))
+        .collect();
+    Some(TournamentPoll {
+        range_id,
+        url: first.tournament_url.clone(),
+        legacy_claims,
+        sessions: sessions
+            .iter()
+            .map(|s| {
+                let bare_id = legacy_stage_id(&s.tournament, &s.session_label, None);
+                let stage_qualified = s.legacy_id != bare_id;
+                // A bare date label might be an older range whose dates changed.
+                // A stage-qualified legacy key cannot be mistaken for that range.
+                let bare_conflicts = rsc::parse_date_range(&s.session_label)
+                    .is_some_and(|dates| range_display(dates) == s.session_label);
+                let ambiguous = if s.id == range_id {
+                    range_conflicts
+                } else {
+                    !stage_qualified && bare_conflicts
+                };
+                let legacy = LegacySession {
+                    id: s.legacy_id,
+                    stage_qualified,
+                    requires_date_only: false,
+                };
+                // A clean tab could have been published both as a bare date and
+                // as a qualified broadcast. The bare key still needs date evidence.
+                let alternate_legacy = if s.date_only && label_repeats(&names, &s.session_label) {
+                    t.stages
+                        .iter()
+                        .find(|tab| session_id(&t.id, Some(&tab.stage_id)) == s.id)
+                        .map(|tab| LegacySession {
+                            id: legacy_stage_id(
+                                &s.tournament,
+                                &s.session_label,
+                                Some(&tab.stage_id),
+                            ),
+                            stage_qualified: true,
+                            requires_date_only: false,
+                        })
+                } else if stage_qualified && s.nominal_start.is_some() && !bare_conflicts {
+                    Some(LegacySession {
+                        id: bare_id,
+                        stage_qualified: false,
+                        requires_date_only: true,
+                    })
+                } else {
+                    None
+                };
+                SessionPoll {
+                    id: s.id,
+                    legacy: (!ambiguous).then_some(legacy),
+                    alternate_legacy,
+                    nominal_start: s.nominal_start,
+                }
+            })
+            .collect(),
+        legacy_range_id: legacy_range_id.filter(|_| !range_conflicts),
+    })
 }
 
 /// Assemble a tournament's data from its parsed overview, the schedule events,
@@ -1124,8 +1244,409 @@ mod tests {
     }
 
     #[test]
-    fn derive_sessions_tier1_keeps_days_whose_labels_repeat() {
-        use crate::tft::{session_id, session_to_match};
+    fn stable_tft_stage_ids_survive_labels_and_broadcast_changes() {
+        use crate::tft::session_to_match;
+        let now = "2026-12-01T00:00:00Z".parse().unwrap();
+        let range = rsc::DateRange {
+            start: (12, 18),
+            end: (12, 19),
+        };
+        let mut t = tourn("cup", "Cup", Some(range), &["Day 1", "Day 2"]);
+        let rows = |t: &_, events: &_| {
+            derive_sessions(t, events, now)
+                .iter()
+                .map(|s| session_to_match(s, now))
+                .collect::<Vec<_>>()
+        };
+        let dates = rows(&t, &[]);
+        let day_two = rsc::CompeteEvent {
+            tournament_id: t.id.clone(),
+            stage_id: t.stages[1].stage_id.clone(),
+            date: "2026-12-19T08:00:00Z".parse().unwrap(),
+            event_type: "PRO_CIRCUIT".into(),
+        };
+        let timed = rows(&t, std::slice::from_ref(&day_two));
+        assert_ne!(dates[0].id, timed[0].id, "missing Day 1 has its own ID");
+        assert_eq!(dates[1].id, timed[0].id);
+        assert!(dates[1].date_only && !timed[0].date_only);
+        let timed_sessions = derive_sessions(&t, std::slice::from_ref(&day_two), now);
+        let poll = tournament_poll(&t, &timed_sessions, now).unwrap();
+        let legacy = poll.sessions[0].legacy.unwrap();
+        assert_eq!(legacy.id, 40_031_254_704);
+        assert!(!legacy.stage_qualified);
+        assert_eq!(poll.sessions[0].nominal_start, Some(dates[1].begin_at));
+
+        let unjoined = rsc::CompeteEvent {
+            stage_id: "unjoined-stage".into(),
+            ..day_two.clone()
+        };
+        let unjoined = rows(&t, &[unjoined]);
+        assert!(dates.iter().all(|day| day.id != unjoined[0].id));
+
+        let same_name = tourn("another-cup", "Cup", Some(range), &["Day 1", "Day 2"]);
+        assert_ne!(dates[1].id, rows(&same_name, &[])[1].id);
+        t.name = "Renamed Cup".into();
+        t.stages[1].title = "Finals".into();
+        let renamed = rows(&t, std::slice::from_ref(&day_two));
+        assert_eq!(renamed[0].id, dates[1].id);
+        assert_eq!(renamed[0].team_a.label, "Finals");
+        assert_eq!(renamed[0].series_name, "Renamed Cup 2026");
+        assert!((0..=9_007_199_254_740_991).contains(&renamed[0].id));
+    }
+
+    #[test]
+    fn stable_tft_review_bare_legacy_ids_need_schedule_evidence() {
+        use crate::{store, tft::session_to_match};
+        let now: Timestamp = "2026-12-17T00:00:00Z".parse().unwrap();
+        let make = |day, stage_id: &str| {
+            let mut t = tourn(
+                "123",
+                "Cup",
+                Some(rsc::DateRange {
+                    start: (12, day),
+                    end: (12, day),
+                }),
+                &["Day 1"],
+            );
+            t.stages[0].stage_id = stage_id.into();
+            t
+        };
+        let derive = |t: &rsc::CompeteTournament, time: Option<&str>| {
+            let events: Vec<_> = time
+                .map(|time| rsc::CompeteEvent {
+                    tournament_id: t.id.clone(),
+                    stage_id: t.stages[0].stage_id.clone(),
+                    date: time.parse().unwrap(),
+                    event_type: "PRO_CIRCUIT".into(),
+                })
+                .into_iter()
+                .collect();
+            derive_sessions(t, &events, now)
+        };
+        let day_18 = "2026-12-18T20:00:00Z";
+        let day_19 = "2026-12-19T08:00:00Z";
+        for (day, old_time, new_time, has_overview_day, claimed) in [
+            (19, None, None, true, false),
+            (19, None, Some(day_19), true, false),
+            (18, None, Some(day_18), false, false),
+            (18, Some(day_18), Some(day_19), true, false),
+            (18, Some(day_18), None, true, false),
+            (18, None, None, true, true),
+            (18, None, Some(day_18), true, true),
+            (18, Some(day_18), Some(day_18), false, true),
+        ] {
+            let original = make(18, "101");
+            let mut current = make(day, if claimed { "101" } else { "102" });
+            if !has_overview_day {
+                current.date_range = None;
+            }
+            let old = &derive(&original, old_time)[0];
+            let mut row = session_to_match(old, now);
+            row.id = old.legacy_id;
+            let mut conn = store::open(":memory:").unwrap();
+            store::upsert_and_prune(&mut conn, &[row], now.as_millisecond(), 0, &[]).unwrap();
+            store::exclude_match(&conn, "subscriber", old.legacy_id, "tft").unwrap();
+            let sessions = derive(&current, new_time);
+            let new = &sessions[0];
+            assert_eq!(
+                old.legacy_id, new.legacy_id,
+                "the former bare key is identical"
+            );
+            store::upsert_poll(
+                &mut conn,
+                &[session_to_match(new, now)],
+                now.as_millisecond(),
+                0,
+                &[],
+                &[tournament_poll(&current, &sessions, now).unwrap()],
+            )
+            .unwrap();
+
+            let asked = [("tft".into(), old.legacy_id)];
+            let moves = store::match_moves_for(&conn, &asked).unwrap();
+            let moved = store::list_exclusions(&conn).unwrap().contains(&(
+                "subscriber".into(),
+                new.id,
+                "tft".into(),
+            ));
+            assert_eq!(
+                moves.first().map(|entry| entry.new_id),
+                claimed.then_some(new.id),
+                "day={day} old={old_time:?} new={new_time:?} overview={has_overview_day}"
+            );
+            assert_eq!(moved, claimed);
+        }
+    }
+
+    #[test]
+    fn stable_tft_migrates_bare_and_qualified_tab_keys_when_broadcast_availability_changes() {
+        use crate::{
+            store,
+            tft::session_to_match,
+            types::{Sport, match_path},
+        };
+        let now: Timestamp = "2026-12-17T00:00:00Z".parse().unwrap();
+        let mut t = tourn(
+            "123",
+            "Cup",
+            Some(rsc::DateRange {
+                start: (12, 18),
+                end: (12, 19),
+            }),
+            &["Day 1", "Day 2"],
+        );
+        let day_one = rsc::CompeteEvent {
+            tournament_id: t.id.clone(),
+            stage_id: t.stages[0].stage_id.clone(),
+            date: "2026-12-18T20:00:00Z".parse().unwrap(),
+            event_type: "PRO_CIRCUIT".into(),
+        };
+        let broadcast = [day_one];
+        let bare_timed = derive_sessions(&t, &broadcast, now);
+        t.stage_names.push(("other-stage".into(), "Day 1".into()));
+        let dated = derive_sessions(&t, &[], now);
+        let timed = derive_sessions(&t, &broadcast, now);
+        assert_ne!(timed[0].legacy_id, dated[0].legacy_id);
+        assert_eq!(bare_timed[0].legacy_id, dated[0].legacy_id);
+        for (old, fresh, expected, moves) in [
+            (&timed[0], &dated, &timed[0], true),
+            (&dated[0], &timed, &timed[0], true),
+            (&dated[0], &dated, &dated[0], true),
+            (&bare_timed[0], &timed, &timed[0], false),
+        ] {
+            let mut conn = store::open(":memory:").unwrap();
+            let ms = now.as_millisecond();
+            let mut old_row = session_to_match(old, now);
+            old_row.id = old.legacy_id;
+            store::upsert_and_prune(&mut conn, &[old_row], ms, 0, &[]).unwrap();
+            store::exclude_match(&conn, "opt-out", old.legacy_id, "tft").unwrap();
+            let lead_ms = 900_000;
+            store::add_reminder(
+                &conn,
+                &store::Reminder {
+                    endpoint: "pending".into(),
+                    p256dh: "p".into(),
+                    auth: "a".into(),
+                    match_id: old.legacy_id,
+                    lead_ms,
+                    notify_at_ms: old.begin_at.as_millisecond() - lead_ms,
+                    title: "Day 1".into(),
+                    body: String::new(),
+                    url: match_path(Sport::Tft, old.legacy_id),
+                    sport: "tft".into(),
+                    league: "TFT".into(),
+                    team_a: "Day 1".into(),
+                    team_b: String::new(),
+                    event: "TFT Cup 2026".into(),
+                    tz: "UTC".into(),
+                    hour24: true,
+                    sent: false,
+                },
+            )
+            .unwrap();
+            let rows: Vec<_> = fresh.iter().map(|s| session_to_match(s, now)).collect();
+            let poll = tournament_poll(&t, fresh, now).unwrap();
+            store::upsert_poll(&mut conn, &rows, ms, 0, &[], &[poll]).unwrap();
+
+            let row = store::load_all(&conn)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == expected.id)
+                .unwrap();
+            assert_eq!(row.begin_at, expected.begin_at, "old key {}", old.legacy_id);
+            assert_eq!(row.date_only, expected.date_only);
+            let browser_moves =
+                store::match_moves_for(&conn, &[("tft".into(), old.legacy_id)]).unwrap();
+            assert_eq!(
+                browser_moves.first().map(|m| m.new_id),
+                moves.then_some(row.id)
+            );
+            let reminders = store::all_reminders(&conn).unwrap();
+            assert_eq!(
+                reminders.first().map(|r| r.match_id),
+                moves.then_some(row.id)
+            );
+            let exclusions = store::list_exclusions(&conn).unwrap();
+            assert_eq!(
+                exclusions.iter().next().map(|(_, id, _)| *id),
+                moves.then_some(row.id)
+            );
+        }
+    }
+
+    #[test]
+    fn stable_tft_final_review_does_not_migrate_shared_legacy_ids() {
+        use crate::{store, tft::session_to_match};
+        let now: Timestamp = "2026-12-17T00:00:00Z".parse().unwrap();
+        for (titles, partial, repeated_in_overview) in [
+            (&["Day 1", "Day 2"][..], false, false),
+            (&["Day 1", "Day 2"][..], true, false),
+            (&["Day 1", "Day 2"][..], true, true),
+            (&[][..], false, false),
+        ] {
+            let range = Some(rsc::DateRange {
+                start: (12, 18),
+                end: (12, 19),
+            });
+            let mut first = tourn("123", "Cup", range, titles);
+            if repeated_in_overview {
+                first
+                    .stage_names
+                    .push(("extra-stage".into(), "Day 1".into()));
+            }
+            let second = tourn("456", "Cup", range, titles);
+            let mut conn = store::open(":memory:").unwrap();
+            let mut old_id = None;
+            let mut rows = Vec::new();
+            let mut poll = Vec::new();
+            for tournament in [&first, &second] {
+                let sessions = derive_sessions(tournament, &[], now);
+                let mut row = session_to_match(&sessions[0], now);
+                row.id = sessions[0].legacy_id;
+                assert_eq!(*old_id.get_or_insert(row.id), row.id);
+                store::upsert_and_prune(&mut conn, &[row], now.as_millisecond(), 0, &[]).unwrap();
+                let sessions = if partial && tournament.id == first.id {
+                    let day_two = rsc::CompeteEvent {
+                        tournament_id: first.id.clone(),
+                        stage_id: first.stages[1].stage_id.clone(),
+                        date: "2026-12-19T08:00:00Z".parse().unwrap(),
+                        event_type: "PRO_CIRCUIT".into(),
+                    };
+                    derive_sessions(tournament, &[day_two], now)
+                } else {
+                    sessions
+                };
+                rows.extend(sessions.iter().map(|s| session_to_match(s, now)));
+                poll.push(tournament_poll(tournament, &sessions, now).unwrap());
+            }
+            let id = old_id.unwrap();
+            store::exclude_match(&conn, "opt-out", id, "tft").unwrap();
+            store::upsert_poll(&mut conn, &rows, now.as_millisecond(), 0, &[], &poll).unwrap();
+            assert_eq!(
+                store::match_moves_for(&conn, &[("tft".into(), id)]).unwrap(),
+                [],
+                "partial={partial}, repeated_in_overview={repeated_in_overview}"
+            );
+            assert!(store::list_exclusions(&conn).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn stable_tft_final_review_range_moves_require_the_first_calendar_day() {
+        use crate::{store, tft::session_to_match};
+        let now: Timestamp = "2026-12-17T00:00:00Z".parse().unwrap();
+        let range = Some(rsc::DateRange {
+            start: (12, 18),
+            end: (12, 19),
+        });
+        for (old_titles, stable, publish_day, moves) in [
+            (&["Dec 18 – 19", "Day 2"][..], false, 2, false),
+            (&["Dec 18 – 19", "Day 2"][..], false, 1, false),
+            (&[][..], false, 2, false),
+            (&[][..], false, 1, true),
+            (&[][..], true, 2, false),
+            (&[][..], true, 1, true),
+        ] {
+            let t = tourn("123", "Cup", range, old_titles);
+            let sessions = derive_sessions(&t, &[], now);
+            let old: Vec<_> = sessions
+                .iter()
+                .map(|s| {
+                    let mut m = session_to_match(s, now);
+                    if !stable {
+                        m.id = s.legacy_id;
+                    }
+                    m
+                })
+                .collect();
+            let old_id = old[0].id;
+            let current = tourn("123", "Cup", range, &["Day 1", "Day 2"]);
+            let stage = &current.stages[publish_day - 1];
+            let event = rsc::CompeteEvent {
+                tournament_id: current.id.clone(),
+                stage_id: stage.stage_id.clone(),
+                date: format!("2026-12-{}T08:00:00Z", 17 + publish_day)
+                    .parse()
+                    .unwrap(),
+                event_type: "PRO_CIRCUIT".into(),
+            };
+            let fresh = derive_sessions(&current, &[event], now);
+            let mut conn = store::open(":memory:").unwrap();
+            store::upsert_and_prune(&mut conn, &old, now.as_millisecond(), 0, &[]).unwrap();
+            store::exclude_match(&conn, "opt-out", old_id, "tft").unwrap();
+            store::upsert_poll(
+                &mut conn,
+                &[session_to_match(&fresh[0], now)],
+                now.as_millisecond(),
+                0,
+                &[],
+                &[tournament_poll(&current, &fresh, now).unwrap()],
+            )
+            .unwrap();
+            assert_eq!(
+                store::match_moves_for(&conn, &[("tft".into(), old_id)])
+                    .unwrap()
+                    .first()
+                    .map(|m| m.new_id),
+                moves.then_some(fresh[0].id),
+                "prior overview={old_titles:?}, stable={stable}, broadcast day={publish_day}",
+            );
+            assert_eq!(
+                store::list_exclusions(&conn).unwrap().contains(&(
+                    "opt-out".into(),
+                    fresh[0].id,
+                    "tft".into()
+                )),
+                moves,
+            );
+        }
+    }
+
+    #[test]
+    fn stable_tft_range_id_survives_date_edits_and_is_distinct_from_stages() {
+        use crate::tft::session_to_match;
+        let now = "2026-12-01T00:00:00Z".parse().unwrap();
+        let mut t = tourn(
+            "cup",
+            "Cup",
+            Some(rsc::DateRange {
+                start: (12, 18),
+                end: (12, 20),
+            }),
+            &["Day 1", "Day 2"],
+        );
+        let rows = |t: &_| {
+            derive_sessions(t, &[], now)
+                .iter()
+                .map(|s| session_to_match(s, now))
+                .collect::<Vec<_>>()
+        };
+        let initial = rows(&t);
+        t.date_range.as_mut().unwrap().end = (12, 21);
+        let edited = rows(&t);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(edited.len(), 1);
+        assert_ne!(initial[0].team_a.label, edited[0].team_a.label);
+        assert_eq!(initial[0].id, edited[0].id);
+        assert!((0..=9_007_199_254_740_991).contains(&edited[0].id));
+        let poll = tournament_poll(&t, &derive_sessions(&t, &[], now), now).unwrap();
+        assert_eq!(poll.legacy_range_id, Some(40_036_498_039));
+        t.stages[0].title.clone_from(&edited[0].team_a.label);
+        t.date_range.as_mut().unwrap().end = (12, 19);
+        let split = rows(&t);
+        assert_eq!(split.len(), 2);
+        assert!(split.iter().all(|s| s.id != edited[0].id));
+        let split = derive_sessions(&t, &[], now);
+        let poll = tournament_poll(&t, &split, now).unwrap();
+        assert_eq!(
+            poll.sessions[0].legacy, None,
+            "an old bare range label cannot identify a stage"
+        );
+    }
+
+    #[test]
+    fn stable_tft_stage_ids_distinguish_repeat_and_fallback_labels() {
+        use crate::tft::session_to_match;
         use std::collections::HashSet;
         let now = "2026-12-01T00:00:00Z".parse::<Timestamp>().unwrap();
         let ids = |s: &[crate::tft::ParsedSession]| -> HashSet<i64> {
@@ -1153,14 +1674,14 @@ mod tests {
         let s = derive_sessions(&t, &events, now);
         assert_eq!(ids(&s).len(), 6, "{s:?}");
         assert_eq!(s[4].session_label, "Day 2");
+        assert_eq!(s[0].legacy_id, 40_191_356_943);
+        assert_eq!(s[1].legacy_id, 40_117_014_531);
+        assert_eq!(s[4].legacy_id, 40_651_899_164);
+        let poll = tournament_poll(&t, &s, now).unwrap();
+        assert!(poll.sessions[1].legacy.unwrap().stage_qualified);
         // Which "Day 2" the feed lists first moves neither id.
         let reversed: Vec<rsc::CompeteEvent> = events.iter().rev().cloned().collect();
         assert_eq!(ids(&derive_sessions(&t, &reversed, now)), ids(&s));
-        // A label used once keeps the id its bare label hashes to.
-        assert_eq!(
-            session_to_match(&s[0], now).id,
-            session_id(&s[0].tournament, "Play-Ins")
-        );
         // A stage the feed lists twice is still one day.
         let mut twice = events.clone();
         twice.push(events[5].clone());
@@ -1180,6 +1701,7 @@ mod tests {
             .collect();
         let s = derive_sessions(&bare, &events, now);
         assert_eq!(ids(&s).len(), 3, "{s:?}");
+        assert_eq!(s[0].legacy_id, 40_098_633_892);
 
         // True Damage CN's overview has `Stage` objects but no tabs.
         let mut named = bare.clone();
@@ -1191,6 +1713,7 @@ mod tests {
             .map(|x| x.session_label)
             .collect();
         assert_eq!(labels, ["Day 1", "Day 2", "Finals"]);
+        assert_eq!(ids(&derive_sessions(&named, &events, now)), ids(&s));
     }
 
     /// A tournament whose stages carry the given sheet keys.
@@ -1262,8 +1785,7 @@ mod tests {
 
     #[test]
     fn derive_sessions_year_qualifies_the_tournament_name() {
-        // Sessions must carry the year-qualified name so event URLs and session ids
-        // don't collide with the next set's identically-named tournament.
+        // Event URLs still use the year-qualified display name.
         let now = "2026-07-13T00:00:00Z".parse::<Timestamp>().unwrap();
         let t = tourn(
             "1",

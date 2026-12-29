@@ -11,10 +11,8 @@ use crate::feed::{NormalizedMatch, NormalizedTeam, date_only_status};
 use crate::types::{MatchStatus, Sport, StreamView};
 use jiff::{SignedDuration, Timestamp};
 
-/// TFT ids sit in their own high range so they never collide with another
-/// source's ids (identity is `(sport, id)`, but a distinct base keeps them
-/// obviously TFT in the DB).
-const TFT_ID_BASE: i64 = 40_000_000_000;
+const LEGACY_ID_BASE: i64 = 40_000_000_000;
+const SESSION_ID_BASE: i64 = 1 << 52;
 
 /// How long after its start a session still reads as "live" when the feed gives
 /// no end time. TFT tournament days run long; a few hours is a safe window for a
@@ -40,40 +38,77 @@ pub struct ParsedSession {
     /// clock would wrongly finish a still-running multi-day event, so the scraped
     /// tournament status is used.
     pub status: Option<MatchStatus>,
-    /// What the row's id hashes in place of `session_label`, for a session whose
-    /// label repeats within its tournament. `None` ⇒ the label.
-    pub session_key: Option<String>,
+    /// Browser-safe ID keyed by the source tournament and stage IDs, or by just
+    /// the tournament for a range placeholder.
+    pub id: i64,
+    /// ID the previous label-based derivation would have given this row.
+    pub legacy_id: i64,
+    /// Nominal noon UTC for a stage with an unambiguous calendar day in the overview.
+    pub(crate) nominal_start: Option<Timestamp>,
     /// True when `begin_at` is only a date's nominal 12:00 UTC, not a broadcast
     /// time. A reminder on a row with a real time must not be moved onto a row
     /// whose start is a guess, so the two have to be told apart once stored.
     pub date_only: bool,
 }
 
-/// A stable 0..1e9 FNV-1a hash of a string.
-// `h % 1_000_000_000` is under 1e9 by construction, well inside i64.
-#[allow(clippy::cast_possible_wrap)]
-fn hash(s: &str) -> i64 {
+/// The rows and legacy identities derived from one tournament's current source data.
+pub(crate) struct TournamentPoll {
+    pub url: String,
+    pub sessions: Vec<SessionPoll>,
+    /// Old keys the source could have published, including non-movable rows.
+    pub legacy_claims: Vec<i64>,
+    pub range_id: i64,
+    pub legacy_range_id: Option<i64>,
+}
+
+pub(crate) struct SessionPoll {
+    pub id: i64,
+    pub legacy: Option<LegacySession>,
+    pub alternate_legacy: Option<LegacySession>,
+    pub nominal_start: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LegacySession {
+    pub id: i64,
+    pub stage_qualified: bool,
+    /// A bare alias for a qualified broadcast tab only identifies a date-only row.
+    pub requires_date_only: bool,
+}
+
+pub(crate) fn is_stage_id(id: i64) -> bool {
+    id >= SESSION_ID_BASE && id % 2 == 1
+}
+
+fn hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x100_0000_01b3);
     }
-    (h % 1_000_000_000) as i64
+    h
 }
 
-/// Deterministic id for a session, keyed on tournament + label (not time). The
-/// key excludes `begin_at`, so a rescheduled session upserts into the same row
-/// rather than duplicating — the schedule (and any armed reminder) moves with it.
-/// Assumes session labels are unique within a tournament (each stage is labelled
-/// distinctly, e.g. "Day 1 - Swiss" vs "Grand Finals").
-#[must_use]
-pub fn session_id(tournament: &str, session_label: &str) -> i64 {
-    TFT_ID_BASE + hash(&format!("{tournament}\u{1f}{session_label}"))
+/// Reproduce a pre-upgrade ID exactly, for migration only.
+#[allow(clippy::cast_possible_wrap)]
+pub(crate) fn legacy_session_id(tournament: &str, label_key: &str) -> i64 {
+    LEGACY_ID_BASE + (hash(&format!("{tournament}\u{1f}{label_key}")) % 1_000_000_000) as i64
+}
+
+/// The low bit distinguishes a stage from a range. The result is disjoint
+/// from legacy IDs and exact in JavaScript numbers.
+#[allow(clippy::cast_possible_wrap)]
+pub(crate) fn session_id(tournament_id: &str, stage_id: Option<&str>) -> i64 {
+    let key = stage_id.map_or_else(
+        || hash(tournament_id),
+        |stage| hash(&format!("{tournament_id}\u{1f}{stage}")),
+    );
+    SESSION_ID_BASE + ((key & ((1 << 51) - 1)) << 1) as i64 + i64::from(stage_id.is_some())
 }
 
 /// Derive display status from the clock: upcoming until start, live for
 /// `LIVE_WINDOW` after, finished thereafter.
-fn status_at(begin_at: Timestamp, now: Timestamp) -> MatchStatus {
+pub(crate) fn status_at(begin_at: Timestamp, now: Timestamp) -> MatchStatus {
     if now < begin_at {
         MatchStatus::Upcoming
     } else if now - begin_at <= LIVE_WINDOW {
@@ -100,10 +135,7 @@ pub fn session_to_match(s: &ParsedSession, now: Timestamp) -> NormalizedMatch {
         score: None,
     };
     let mut m = NormalizedMatch::team_sport(
-        session_id(
-            &s.tournament,
-            s.session_key.as_deref().unwrap_or(&s.session_label),
-        ),
+        s.id,
         Sport::Tft,
         "TFT",
         s.begin_at,
@@ -136,17 +168,6 @@ mod tests {
     }
 
     #[test]
-    fn session_id_is_stable_and_reschedule_invariant() {
-        let a = session_id("Tactician's Crown 2026", "Day 1 - Swiss");
-        let b = session_id("Tactician's Crown 2026", "Day 1 - Swiss");
-        assert_eq!(a, b, "same key must hash identically across fetches");
-        // A different session in the same tournament gets a different id.
-        assert_ne!(a, session_id("Tactician's Crown 2026", "Grand Finals"));
-        // Ids are non-negative (they seed a DB primary key alongside sport).
-        assert!(a >= 0);
-    }
-
-    #[test]
     fn session_maps_to_single_entity_upcoming_match() {
         let now = at("2026-07-10T00:00:00Z");
         let s = ParsedSession {
@@ -156,7 +177,9 @@ mod tests {
             tournament_url: "https://competetft.com/tournament/116323184504995859".into(),
             streams: Vec::new(),
             status: None,
-            session_key: None,
+            id: 1,
+            legacy_id: 2,
+            nominal_start: None,
             date_only: false,
         };
         let m = session_to_match(&s, now);
@@ -179,7 +202,9 @@ mod tests {
             tournament_url: String::new(),
             streams: Vec::new(),
             status: None,
-            session_key: None,
+            id: 1,
+            legacy_id: 2,
+            nominal_start: None,
             date_only,
         };
         let now = at("2026-07-10T00:00:00Z");
@@ -196,7 +221,9 @@ mod tests {
             tournament_url: String::new(),
             streams: Vec::new(),
             status: None,
-            session_key: None,
+            id: 1,
+            legacy_id: 2,
+            nominal_start: None,
             date_only: false,
         };
         let now = at("2026-07-10T14:00:00Z");
@@ -226,7 +253,9 @@ mod tests {
             tournament_url: String::new(),
             streams: Vec::new(),
             status: None,
-            session_key: None,
+            id: 1,
+            legacy_id: 2,
+            nominal_start: None,
             date_only: true,
         };
         let status = |now: &str| session_to_match(&s, at(now)).status;
@@ -247,7 +276,9 @@ mod tests {
             tournament_url: String::new(),
             streams: Vec::new(),
             status: Some(MatchStatus::Live),
-            session_key: None,
+            id: 1,
+            legacy_id: 2,
+            nominal_start: None,
             date_only: false,
         };
         let long_after = at("2026-07-12T00:00:00Z");

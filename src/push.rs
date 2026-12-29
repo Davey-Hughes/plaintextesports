@@ -307,10 +307,10 @@ fn reschedule_writes(
     conn: &rusqlite::Connection,
     now: i64,
 ) -> (Vec<crate::cache::CollapseAlert>, Vec<store::Reminder>) {
-    let reminders = match store::all_reminders(conn) {
+    let reminders = match store::reminders_for_reschedule(conn) {
         Ok(u) => u,
         Err(e) => {
-            leptos::logging::log!("reschedule: all_reminders failed: {e}");
+            leptos::logging::log!("reschedule: load reminders failed: {e}");
             return (Vec::new(), Vec::new());
         }
     };

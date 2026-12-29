@@ -44,9 +44,20 @@ For a date-only TFT match, reminder timers count back from noon UTC on that
 date, and a new match reminder can be set until its last selected timer is due.
 Restoring an opted-out date-only TFT match also re-arms any still-upcoming
 timers from subscriptions that cover it.
-When CompeteTFT replaces a TFT row (say, a date-only entry that gains its real
-time), the star, its opt-out and its custom timers move to the new row the next
-time this browser loads the site.
+TFT stars, opt-outs and custom timers stay with the same CompeteTFT stage when
+its name or start changes. If a broadcast time temporarily disappears, a stage
+keeps its last confirmed start when it reappears within the archive window.
+If a stage drops out of the schedule, its opt-out stays on file and its pending
+timers pause while it is absent, subject to the usual expiry limits.
+
+When a whole-tournament date range splits into stages, its star can follow the
+first newly listed stage on the range's start date. Older stars migrate the
+next time the browser loads the site if the old row can be identified. An ID
+claimed by multiple tournaments does not migrate. Old label-only IDs also need
+a matching date or broadcast start, and a legacy range needs evidence of its
+first day's stage. Legacy records cannot distinguish stages with the same
+source URL, label key and schedule. If a row cannot be identified, its star
+stays on the old ID and the site's timers on the retired row stop.
 
 Enable it by generating a VAPID keypair once and putting it in the `[vapid]`
 table of `config.toml`. Use the built-in generator (no extra tooling), or `npx`:

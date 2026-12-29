@@ -6,7 +6,9 @@
 //! match that finishes and drops out of the API's window is retained until it
 //! ages past the retention cutoff.
 
+use crate::cache::RESCHEDULE_EPSILON_MS;
 use crate::feed::{NormalizedMatch, NormalizedTeam};
+use crate::tft::{LegacySession, TournamentPoll, is_stage_id, status_at};
 use crate::types::{MatchMove, MatchStatus, MotorResultRef, Sport};
 use jiff::Timestamp;
 use once_cell::sync::OnceCell;
@@ -189,7 +191,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
             -- The new row's start. The new row can be gone while its id waits to
             -- come back, so an entry ages out by this, with the rows.
             begin_at_ms INTEGER NOT NULL,
+            -- Only verified same-stage moves can forward a push acknowledgment.
+            same_stage INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (sport, old_id)
+        );
+        -- An omitted stage keeps its preferences and any confirmed start
+        -- until it returns or ages out of the archive.
+        CREATE TABLE IF NOT EXISTS tft_missing_stages (
+            id INTEGER PRIMARY KEY,
+            begin_at_ms INTEGER NOT NULL,
+            date_only INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS subscriptions (
             endpoint    TEXT    NOT NULL,
@@ -223,6 +234,16 @@ pub fn open(path: &str) -> rusqlite::Result<Connection> {
             PRIMARY KEY (ns, key)
         );",
     )?;
+    if let Err(error) = conn.execute(
+        "ALTER TABLE match_moves ADD COLUMN same_stage INTEGER NOT NULL DEFAULT 0",
+        [],
+    ) && !conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('match_moves') WHERE name = 'same_stage')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(error);
+    }
     // Column renames game->sport and serie_name->series_name (the data model is
     // `Sport`, and "series" is the English spelling). Upgrade existing DBs in
     // place; each is a no-op (error ignored) on a DB already on the new names.
@@ -608,7 +629,33 @@ pub fn upsert_and_prune(
     cutoff_ms: i64,
     replace_leagues: &[(&str, Vec<i64>)],
 ) -> rusqlite::Result<()> {
+    upsert_poll(
+        conn,
+        matches,
+        fetched_at_ms,
+        cutoff_ms,
+        replace_leagues,
+        &[],
+    )
+}
+
+/// Persist a poll and reconcile the complete session sets of its TFT tournaments
+/// before pruning. The rows, moves, and timers must commit together.
+///
+/// # Errors
+///
+/// Returns a `rusqlite::Error` if the underlying SQLite call fails.
+pub(crate) fn upsert_poll(
+    conn: &mut Connection,
+    matches: &[NormalizedMatch],
+    fetched_at_ms: i64,
+    cutoff_ms: i64,
+    replace_leagues: &[(&str, Vec<i64>)],
+    tft: &[TournamentPoll],
+) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
+    prune_missing_tft_stages(&tx, cutoff_ms)?;
+    let confirmed_starts = reconcile_tft_poll(&tx, matches, tft, fetched_at_ms, cutoff_ms)?;
     {
         let mut up = tx.prepare(
             "INSERT INTO matches
@@ -637,14 +684,21 @@ pub fn upsert_and_prune(
                  tournament_slug=excluded.tournament_slug, date_only=excluded.date_only,
                  motor_live_until_ms=excluded.motor_live_until_ms",
         )?;
+        let now = Timestamp::from_millisecond(fetched_at_ms).unwrap_or(Timestamp::MIN);
         for m in matches {
+            let confirmed = confirmed_starts
+                .get(&m.id)
+                .filter(|_| m.sport == Sport::Tft && m.date_only)
+                .and_then(|&ms| Timestamp::from_millisecond(ms).ok());
+            let begin_at = confirmed.unwrap_or(m.begin_at);
+            let status = confirmed.map_or(m.status, |start| status_at(start, now));
             up.execute(params![
                 m.id,
                 m.sport.slug(),
                 m.league,
                 m.tier,
-                m.begin_at.as_millisecond(),
-                m.status.as_str(),
+                begin_at.as_millisecond(),
+                status.as_str(),
                 m.best_of,
                 m.team_a.label,
                 m.team_a.score,
@@ -667,7 +721,7 @@ pub fn upsert_and_prune(
                 m.league_slug,
                 m.series_slug,
                 m.tournament_slug,
-                m.date_only,
+                m.date_only && confirmed.is_none(),
                 m.motor_live_until.map(Timestamp::as_millisecond),
             ])?;
         }
@@ -691,14 +745,12 @@ pub fn upsert_and_prune(
             vals.extend(keep.iter().map(|&id| rusqlite::types::Value::Integer(id)));
             tx.execute(&sql, rusqlite::params_from_iter(vals))?;
         }
-        tx.execute(
+        for prune in [
             "DELETE FROM matches WHERE begin_at_ms < ?1",
-            params![cutoff_ms],
-        )?;
-        tx.execute(
             "DELETE FROM match_moves WHERE begin_at_ms < ?1",
-            params![cutoff_ms],
-        )?;
+        ] {
+            tx.execute(prune, [cutoff_ms])?;
+        }
         tx.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -708,88 +760,93 @@ pub fn upsert_and_prune(
     tx.commit()
 }
 
-/// A TFT row as [`move_targets`] weighs it.
+/// A stored or freshly derived TFT row.
 #[derive(Clone, Copy)]
 struct TftRow {
     id: i64,
     begin_at_ms: i64,
     date_only: bool,
+    nominal_start_ms: Option<i64>,
 }
 
-/// How far a timed dropped TFT row's target may start from it, exclusive.
-const TFT_TIMED_MOVE_WINDOW_MS: i64 = 13 * 60 * 60 * 1000;
-
-/// How long before a date-only row's noon-UTC anchor its date begins at
-/// UTC+13, the furthest-ahead zone [`move_targets`] allows for.
+/// How long before a range's noon-UTC anchor its start date begins at UTC+13.
 const TFT_DATE_FROM_MS: i64 = 25 * 60 * 60 * 1000;
 
-/// How long after a date-only row's noon-UTC anchor its date ends at UTC−10,
-/// the furthest-behind zone [`move_targets`] allows for.
+/// How long after the anchor that date ends at UTC−10.
 const TFT_DATE_UNTIL_MS: i64 = crate::feed::DATE_ONLY_ENDS_AFTER.as_secs() * 1000;
 
-/// The row each dropped TFT row moves to under [`replace_tft_tournament`], as
-/// `(dropped id, target id)`, chosen from `candidates`: the kept rows that are
-/// new this poll. Every dropped row goes, in start order (ties by id), and each
-/// takes its best candidate that no earlier one took, whatever the time. Only
-/// then does the clock count: a pair is returned when its target starts after
-/// `now_ms` and its dropped row is date-only or starts after `now_ms`. Matching
-/// first keeps a row whose own replacement has started from leaving that row to
-/// the next date: a date-only row's anchor passing says nothing about its
-/// broadcast, and a day that has started still holds its own replacement. A
-/// dropped row with no pair returned is left out.
-///
-/// A date-only row's start is noon UTC on its date, a local calendar date: in
-/// any zone from UTC−10 to UTC+13, that date runs from
-/// [`TFT_DATE_FROM_MS`] before the anchor up to [`TFT_DATE_UNTIL_MS`] after
-/// it, and its broadcast can start anywhere in that span (an AMER evening is
-/// the next UTC day, an NZ morning the day before). Its candidates are the new
-/// rows starting in that span, and it takes the earliest. The span is wider
-/// than a day, so it can also hold a neighbouring date's broadcast, but that
-/// row is a candidate only when its date was replaced this poll too. Then the
-/// earlier date's dropped row goes first and takes its own, and the next
-/// date's broadcast starts a day after this one's, so the earliest left is the
-/// date's own.
-///
-/// A timed row's candidates are the new timed rows within
-/// [`TFT_TIMED_MOVE_WINDOW_MS`] either way, and it takes the closest (a tie
-/// goes to the earlier row, then the lower id): its replacement is the same
-/// broadcast under another label. It never moves onto a date-only row: when
-/// the feed loses its times for a poll, the timed rows give way to a date-only
-/// one, and moving onto it would trade a real start for a guessed noon. The
-/// timed ids come back with the times, so their reminders and exclusions wait
-/// on them instead.
-fn move_targets(dropped: &[TftRow], candidates: &[TftRow], now_ms: i64) -> Vec<(i64, i64)> {
-    let mut order = dropped.to_vec();
-    order.sort_by_key(|d| (d.begin_at_ms, d.id));
-    let mut taken = HashSet::new();
-    let mut targets = Vec::new();
-    for d in order {
-        let open = candidates.iter().filter(|k| {
-            let gap = k.begin_at_ms - d.begin_at_ms;
-            let near = if d.date_only {
-                (-TFT_DATE_FROM_MS..TFT_DATE_UNTIL_MS).contains(&gap)
-            } else {
-                !k.date_only && gap.abs() < TFT_TIMED_MOVE_WINDOW_MS
-            };
-            near && !taken.contains(&k.id)
-        });
-        let best = if d.date_only {
-            open.min_by_key(|k| (k.begin_at_ms, k.id))
-        } else {
-            open.min_by_key(|k| ((k.begin_at_ms - d.begin_at_ms).abs(), k.begin_at_ms, k.id))
-        };
-        if let Some(k) = best {
-            taken.insert(k.id);
-            if k.begin_at_ms > now_ms && (d.date_only || d.begin_at_ms > now_ms) {
-                targets.push((d.id, k.id));
-            }
-        }
+/// A range can follow the earliest new stage on its local start date according
+/// to the fresh schedule. A label-keyed range needs evidence of that date from
+/// the overview. Test the chosen stage's confirmed start afterward so
+/// a recovered time cannot change the stage picked or move the range to a
+/// stage that has already started.
+fn range_target(
+    range: TftRow,
+    candidates: impl Iterator<Item = TftRow>,
+    now_ms: i64,
+    confirmed_starts: &HashMap<i64, i64>,
+    require_calendar_day: bool,
+) -> Option<i64> {
+    candidates
+        .filter(|row| {
+            let same_day = row
+                .nominal_start_ms
+                .map_or(!require_calendar_day, |noon| noon == range.begin_at_ms);
+            same_day
+                && (-TFT_DATE_FROM_MS..TFT_DATE_UNTIL_MS)
+                    .contains(&(row.begin_at_ms - range.begin_at_ms))
+        })
+        .min_by_key(|row| (row.begin_at_ms, row.id))
+        .filter(|row| {
+            confirmed_starts
+                .get(&row.id)
+                .copied()
+                .unwrap_or(row.begin_at_ms)
+                > now_ms
+        })
+        .map(|row| row.id)
+}
+
+fn legacy_schedule_agrees(old: TftRow, fresh: TftRow, legacy: LegacySession) -> bool {
+    if legacy.requires_date_only && !old.date_only {
+        return false;
     }
-    targets
+    if legacy.stage_qualified {
+        return true;
+    }
+    match (old.date_only, fresh.date_only) {
+        (true, true) | (false, false) => old.begin_at_ms == fresh.begin_at_ms,
+        // Only the current overview can identify a timed row's source calendar
+        // day. An old timed row carries an instant but no source calendar day.
+        (true, false) => fresh.nominal_start_ms.is_some_and(|noon| {
+            old.begin_at_ms == noon
+                && (-TFT_DATE_FROM_MS..TFT_DATE_UNTIL_MS)
+                    .contains(&(fresh.begin_at_ms - old.begin_at_ms))
+        }),
+        (false, true) => false,
+    }
+}
+
+fn prune_missing_tft_stages(
+    tx: &rusqlite::Transaction<'_>,
+    cutoff_ms: i64,
+) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM reminders WHERE sport = 'tft' AND match_id IN (
+            SELECT id FROM tft_missing_stages WHERE begin_at_ms < ?1
+         )",
+        "DELETE FROM exclusions WHERE sport = 'tft' AND match_id IN (
+            SELECT id FROM tft_missing_stages WHERE begin_at_ms < ?1
+         )",
+        "DELETE FROM tft_missing_stages WHERE begin_at_ms < ?1",
+    ] {
+        tx.execute(sql, [cutoff_ms])?;
+    }
+    Ok(())
 }
 
 /// The recorded moves whose `(sport, old_id)` is one of `ids`, so a browser can
-/// rewrite what it keeps on a row that [`replace_tft_tournament`] replaced.
+/// rewrite what it keeps on a replaced row.
 ///
 /// # Errors
 ///
@@ -816,96 +873,220 @@ pub fn match_moves_for(
     Ok(moves)
 }
 
-/// Drop a TFT tournament's rows that aren't in `keep` (its superseded
-/// sessions, e.g. a tier-3 range row replaced by per-day rows once the
-/// broadcast times arrive) and carry what subscribers hold on them over to the
-/// rows that replace them.
-///
-/// A row's id hashes a label, so a replacement row has a new id, and
-/// `reschedule_plan` leaves a reminder alone once its match is gone: left on a
-/// dropped id, an unsent reminder fires at the old start. A dropped row
-/// therefore moves to the row [`move_targets`] matches it with from `new`, the
-/// ids in `keep` that were not in the tournament before this poll, when that
-/// row starts after `now_ms` and the dropped row is date-only or does too; the
-/// matching itself ignores the clock (see there). A replacement must be new: a feed can list a tournament's days one at a
-/// time, and a day that keeps its id is the same day re-timed, not another
-/// day's replacement. A moved reminder keeps its old `notify_at_ms` and url
-/// until `reschedule_plan` re-times and relinks it against the snapshot.
-///
-/// A move is recorded in `match_moves` and the dropped row's unsent reminders
-/// and exclusions follow it. Browsers keep stars by id and re-arm them on
-/// every load, so a move the server alone made would be undone; they read the
-/// map through [`match_moves_for`]. A dropped row with no target that is
-/// date-only or has started loses its unsent reminders and exclusions, since
-/// a noon fallback is not worth firing at. A timed row still ahead with no
-/// target keeps them, and so does any entry leading to it, for when its id
-/// comes back.
-///
-/// Only the row deletion is scoped to this tournament (`sport='tft'` +
-/// `series_name`); the map upkeep and the moves along the map cover every TFT
-/// entry. No-op on an empty `keep` (a failed/empty refresh never wipes the
-/// tournament). Safe because CompeteTFT is the only TFT source — each poll's
-/// feed is a tournament's complete session set.
-///
-/// # Errors
-///
-/// Returns a `rusqlite::Error` if the underlying SQLite call fails.
-pub fn replace_tft_tournament(
-    conn: &Connection,
-    tournament: &str,
-    keep: &[i64],
-    new: &[i64],
+fn reconcile_tft_poll(
+    tx: &rusqlite::Transaction<'_>,
+    matches: &[NormalizedMatch],
+    tournaments: &[TournamentPoll],
     now_ms: i64,
+    cutoff_ms: i64,
+) -> rusqlite::Result<HashMap<i64, i64>> {
+    let mut confirmed_starts = HashMap::new();
+    if !tournaments.is_empty() {
+        let mut owners = HashMap::new();
+        let mut competing = HashSet::new();
+        for tournament in tournaments {
+            for &id in &tournament.legacy_claims {
+                if owners
+                    .insert(id, &tournament.url)
+                    .is_some_and(|url| url != &tournament.url)
+                {
+                    competing.insert(id);
+                }
+            }
+        }
+        let fresh = matches
+            .iter()
+            .filter(|m| m.sport == Sport::Tft)
+            .map(|m| (m.id, m))
+            .collect();
+        for tournament in tournaments {
+            replace_tft_tournament(
+                tx,
+                tournament,
+                &fresh,
+                now_ms,
+                cutoff_ms,
+                &mut confirmed_starts,
+                &competing,
+            )?;
+        }
+    }
+    Ok(confirmed_starts)
+}
+
+/// Reconcile a complete tournament against its rows before the poll upserts
+/// them. Scope by the source URL, which survives a rename. Exact legacy
+/// correspondences can reach a kept stage even if it was already in the DB.
+#[allow(clippy::too_many_lines)]
+fn replace_tft_tournament(
+    tx: &rusqlite::Transaction<'_>,
+    tournament: &TournamentPoll,
+    fresh: &HashMap<i64, &NormalizedMatch>,
+    now_ms: i64,
+    cutoff_ms: i64,
+    confirmed_starts: &mut HashMap<i64, i64>,
+    competing: &HashSet<i64>,
 ) -> rusqlite::Result<()> {
-    if keep.is_empty() {
+    if tournament.sessions.is_empty() {
         return Ok(());
     }
-    let keep_ids: HashSet<i64> = keep.iter().copied().collect();
-    let new_ids: HashSet<i64> = new.iter().copied().collect();
-    // One transaction, so the map, the reminders and the rows never disagree.
-    let tx = conn.unchecked_transaction()?;
-    let rows = tx
+    let before = tx
         .prepare(
             "SELECT id, begin_at_ms, date_only FROM matches
-             WHERE sport = 'tft' AND series_name = ?1",
+             WHERE sport = 'tft' AND league_url = ?1",
         )?
-        .query_map([tournament], |r| {
-            Ok(TftRow {
+        .query_map([&tournament.url], |r| {
+            let row = TftRow {
                 id: r.get(0)?,
                 begin_at_ms: r.get(1)?,
-                date_only: r.get::<_, i64>(2)? != 0,
-            })
+                date_only: r.get(2)?,
+                nominal_start_ms: None,
+            };
+            Ok((row.id, row))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let (kept, dropped): (Vec<TftRow>, Vec<TftRow>) =
-        rows.into_iter().partition(|r| keep_ids.contains(&r.id));
-    // A kept id that was moved away is back, so its move no longer applies.
-    for k in &kept {
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    let mut kept = HashMap::new();
+    let mut legacy = HashMap::<i64, Option<(i64, LegacySession)>>::new();
+    for session in &tournament.sessions {
+        let id = session.id;
+        let m = fresh[&id];
+        kept.insert(
+            id,
+            TftRow {
+                id,
+                begin_at_ms: m.begin_at.as_millisecond(),
+                date_only: m.date_only,
+                nominal_start_ms: session
+                    .nominal_start
+                    .map(Timestamp::as_millisecond)
+                    .or_else(|| m.date_only.then(|| m.begin_at.as_millisecond())),
+            },
+        );
+        for previous in session.legacy.into_iter().chain(session.alternate_legacy) {
+            legacy
+                .entry(previous.id)
+                .and_modify(|target| {
+                    if *target != Some((id, previous)) {
+                        *target = None;
+                    }
+                })
+                .or_insert(Some((id, previous)));
+        }
+    }
+    let dropped: Vec<TftRow> = before
+        .values()
+        .copied()
+        .filter(|d| !kept.contains_key(&d.id))
+        .collect();
+    // Old stages and ranges shared the label namespace. Only a lone legacy
+    // row can be a placeholder; a surviving legacy sibling proves otherwise.
+    let legacy_range = tournament.legacy_range_id.filter(|id| {
+        !competing.contains(id)
+            && before
+                .keys()
+                .all(|other| other == id || *other == tournament.range_id || is_stage_id(*other))
+    });
+
+    // A stage that reappears without a broadcast time keeps the confirmed
+    // start from the same stable row, or from an exact legacy predecessor.
+    let mut targets = HashMap::new();
+    for d in &dropped {
+        if let Some((id, key)) = legacy.get(&d.id).copied().flatten()
+            && !competing.contains(&d.id)
+            && (tournament.legacy_range_id != Some(d.id)
+                || (legacy_range == Some(d.id) && id == tournament.range_id && d.date_only))
+            && legacy_schedule_agrees(*d, kept[&id], key)
+        {
+            targets.insert(d.id, id);
+        }
+    }
+    for k in kept.values() {
+        // When a stage returns, the visible row (possibly with a newer real
+        // start) takes over from the separate history entry.
+        let archived = if is_stage_id(k.id) && !before.contains_key(&k.id) {
+            tx.query_row(
+                "DELETE FROM tft_missing_stages WHERE id = ?1
+                 RETURNING CASE WHEN date_only = 0 THEN begin_at_ms END",
+                [k.id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+        } else {
+            None
+        };
+        if k.date_only {
+            let prior = before
+                .get(&k.id)
+                .filter(|r| !r.date_only)
+                .map(|r| r.begin_at_ms)
+                .or(archived)
+                .or_else(|| {
+                    dropped
+                        .iter()
+                        .find(|r| !r.date_only && targets.get(&r.id) == Some(&k.id))
+                        .map(|r| r.begin_at_ms)
+                });
+            if let Some(start) = prior.filter(|&start| start >= cutoff_ms) {
+                confirmed_starts.insert(k.id, start);
+            }
+        }
+        let begin = confirmed_starts
+            .get(&k.id)
+            .copied()
+            .unwrap_or(k.begin_at_ms);
+        // A kept id that was moved away is back, so its move no longer applies.
         tx.execute(
             "DELETE FROM match_moves WHERE sport = 'tft' AND old_id = ?1",
             [k.id],
         )?;
-    }
-    let candidates: Vec<TftRow> = kept
-        .iter()
-        .copied()
-        .filter(|k| new_ids.contains(&k.id))
-        .collect();
-    let targets = move_targets(&dropped, &candidates, now_ms);
-    let start_of: HashMap<i64, i64> = kept.iter().map(|k| (k.id, k.begin_at_ms)).collect();
-    // Moves onto a dropped row are repointed to its target first, so a chain
-    // stays one hop.
-    for &(d, k) in &targets {
-        let begin = start_of[&k];
         tx.execute(
-            "UPDATE match_moves SET new_id = ?2, begin_at_ms = ?3
-             WHERE sport = 'tft' AND new_id = ?1",
-            [d, k, begin],
+            "UPDATE match_moves SET begin_at_ms = ?2
+             WHERE sport = 'tft' AND new_id = ?1 AND begin_at_ms != ?2",
+            [k.id, begin],
+        )?;
+    }
+    if !kept.contains_key(&tournament.range_id) {
+        for d in dropped.iter().filter(|d| {
+            d.date_only
+                && (d.id == tournament.range_id
+                    || (legacy_range == Some(d.id) && !legacy.contains_key(&d.id)))
+        }) {
+            let new_stages = kept
+                .values()
+                .copied()
+                .filter(|k| !before.contains_key(&k.id));
+            if let Some(id) = range_target(
+                *d,
+                new_stages,
+                now_ms,
+                confirmed_starts,
+                d.id != tournament.range_id,
+            ) {
+                targets.insert(d.id, id);
+            }
+        }
+    }
+    // Moves onto a dropped row are repointed to its target first, so a chain
+    // stays one hop. Pending timers are relinked here and retimed by the planner.
+    for (&d, &k) in &targets {
+        let begin = confirmed_starts
+            .get(&k)
+            .copied()
+            .unwrap_or(kept[&k].begin_at_ms);
+        let same_stage = is_stage_id(k) && d != tournament.range_id && legacy_range != Some(d);
+        if same_stage {
+            carry_tft_sent_reminders(tx, d, k, begin)?;
+        }
+        tx.execute(
+            "UPDATE match_moves SET new_id = ?2, begin_at_ms = ?3, same_stage = same_stage AND ?4
+              WHERE sport = 'tft' AND new_id = ?1",
+            params![d, k, begin, same_stage],
         )?;
         tx.execute(
-            "INSERT OR REPLACE INTO match_moves (sport, old_id, new_id, begin_at_ms)
-             VALUES ('tft', ?1, ?2, ?3)",
-            [d, k, begin],
+            "INSERT OR REPLACE INTO match_moves (sport, old_id, new_id, begin_at_ms, same_stage)
+             VALUES ('tft', ?1, ?2, ?3, ?4)",
+            params![d, k, begin, same_stage],
         )?;
     }
     tx.execute("DELETE FROM match_moves WHERE old_id = new_id", [])?;
@@ -915,8 +1096,8 @@ pub fn replace_tft_tournament(
     // timer or exclusion the target already holds on the old id, and the
     // DELETE clears it.
     tx.execute_batch(
-        "UPDATE OR IGNORE reminders SET match_id = (
-            SELECT new_id FROM match_moves
+        "UPDATE OR IGNORE reminders SET (match_id, url) = (
+             SELECT new_id, '/match/tft/' || new_id FROM match_moves
             WHERE sport = 'tft' AND old_id = reminders.match_id
          )
          WHERE sport = 'tft' AND sent = 0
@@ -932,11 +1113,10 @@ pub fn replace_tft_tournament(
          DELETE FROM exclusions WHERE sport = 'tft'
            AND match_id IN (SELECT old_id FROM match_moves WHERE sport = 'tft');",
     )?;
-    // A timed row still ahead with no target keeps its reminders and
-    // exclusions, for when its id comes back.
-    let moved: HashSet<i64> = targets.iter().map(|&(d, _)| d).collect();
+    // A missing stable stage keeps its preferences. A superseded range or
+    // legacy ID without a verified successor must not keep an armed timer.
     for d in &dropped {
-        if !moved.contains(&d.id) && (d.date_only || d.begin_at_ms <= now_ms) {
+        if !targets.contains_key(&d.id) && (!is_stage_id(d.id) || d.begin_at_ms < cutoff_ms) {
             tx.execute(
                 "DELETE FROM reminders WHERE sport = 'tft' AND sent = 0 AND match_id = ?1",
                 [d.id],
@@ -960,12 +1140,50 @@ pub fn replace_tft_tournament(
         [],
     )?;
     for d in &dropped {
+        if is_stage_id(d.id) && d.begin_at_ms >= cutoff_ms {
+            tx.execute(
+                "INSERT OR REPLACE INTO tft_missing_stages (id, begin_at_ms, date_only)
+                 VALUES (?1, ?2, ?3)",
+                params![d.id, d.begin_at_ms, d.date_only],
+            )?;
+        }
         tx.execute(
             "DELETE FROM matches WHERE sport = 'tft' AND id = ?1",
             [d.id],
         )?;
     }
-    tx.commit()
+    Ok(())
+}
+
+fn carry_tft_sent_reminders(
+    tx: &rusqlite::Transaction<'_>,
+    old_id: i64,
+    new_id: i64,
+    begin: i64,
+) -> rusqlite::Result<()> {
+    // A fired lead still wins when expansion already armed that key on the
+    // new row. Age out the latch against the stage's confirmed start.
+    tx.execute(
+        &format!(
+            "INSERT INTO reminders ({REMINDER_COLS}, sent)
+             SELECT endpoint, p256dh, auth, ?2, lead_ms, ?3 - lead_ms, title,
+                    body, ?4, sport, league, team_a, team_b, event, tz, hour24, sent
+             FROM reminders WHERE sport = 'tft' AND match_id = ?1 AND sent != 0
+             ON CONFLICT(endpoint, match_id, sport, lead_ms) DO UPDATE
+             SET sent = excluded.sent, notify_at_ms = excluded.notify_at_ms, url = excluded.url"
+        ),
+        params![
+            old_id,
+            new_id,
+            begin,
+            crate::types::match_path(Sport::Tft, new_id)
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM reminders WHERE sport = 'tft' AND match_id = ?1 AND sent != 0",
+        [old_id],
+    )?;
+    Ok(())
 }
 
 /// Delete TFT rows sourced from Liquipedia, identified by their `liquipedia.net`
@@ -1125,7 +1343,7 @@ pub struct Reminder {
     pub hour24: bool,
     /// Whether this timer was already delivered. Not part of the write path (the
     /// insert defaults it to 0 and [`mark_reminder_sent`] flips it); it's read back
-    /// by [`all_reminders`] so the reconcile can notify on a cancellation even
+    /// by [`reminders_for_reschedule`] so reconciliation can notify on a cancellation even
     /// after every timer for the match has fired.
     pub sent: bool,
 }
@@ -1379,6 +1597,9 @@ pub fn remove_reminder(
 /// So a reminder that came due while the server was down fires only if the match
 /// hasn't started (no pointless late "starts soon") *and* it isn't badly behind
 /// (a long-lead timer the server missed by hours is dropped, not fired late).
+/// For TFT the implied start must also agree with the committed schedule
+/// within the planner's jitter tolerance. The schedule can change before the
+/// snapshot used to reschedule timers is updated.
 /// Carries `sport` + `lead_ms` so the sender can mark the exact timer row sent.
 ///
 /// # Errors
@@ -1389,7 +1610,11 @@ pub fn due_reminders(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<Rem
     let mut stmt = conn.prepare(&format!(
         "SELECT endpoint, p256dh, auth, match_id, lead_ms, notify_at_ms, title, body, url, sport
          FROM reminders
-         WHERE sent = 0 AND {window}
+         WHERE sent = 0 AND {window} AND (sport != 'tft' OR EXISTS (
+             SELECT 1 FROM matches m WHERE m.sport = 'tft' AND m.id = reminders.match_id
+             AND ABS(m.begin_at_ms - (reminders.notify_at_ms + reminders.lead_ms))
+                 < {RESCHEDULE_EPSILON_MS}
+         ))
          ORDER BY notify_at_ms",
     ))?;
     let rows = stmt.query_map([now_ms], |r| {
@@ -1417,6 +1642,12 @@ pub fn due_reminders(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<Rem
     rows.collect()
 }
 
+// The in-memory schedule can lag a poll's committed removals. Still load timers
+// for present matches even when they need retiming.
+const REMINDER_MATCH_AVAILABLE: &str = "(sport != 'tft' OR EXISTS (
+    SELECT 1 FROM matches m WHERE m.sport = 'tft' AND m.id = reminders.match_id
+))";
+
 /// The SQL delivery window, shared by the sender and replacement of a star.
 fn due_reminder_window(now_param: &str) -> String {
     format!(
@@ -1428,7 +1659,8 @@ fn due_reminder_window(now_param: &str) -> String {
 
 /// Mark exactly one timer row sent (keyed by the full PK, so delivering one
 /// timer never silences a match's other timers — or the same id under another
-/// sport).
+/// sport). A verified TFT move can commit while its push is in flight; resolve
+/// that move in the same statement and retain the latch until the new start.
 ///
 /// # Errors
 ///
@@ -1441,24 +1673,34 @@ pub fn mark_reminder_sent(
     lead_ms: i64,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE reminders SET sent = 1
-         WHERE endpoint = ?1 AND match_id = ?2 AND sport = ?3 AND lead_ms = ?4",
+        "WITH verified_move AS (
+             SELECT new_id, begin_at_ms FROM match_moves
+             WHERE sport = ?3 AND sport = 'tft' AND old_id = ?2 AND same_stage = 1
+         )
+         UPDATE reminders
+         SET sent = 1,
+             notify_at_ms = COALESCE((SELECT begin_at_ms - ?4 FROM verified_move), notify_at_ms)
+         WHERE endpoint = ?1 AND sport = ?3 AND lead_ms = ?4
+           AND match_id = COALESCE((SELECT new_id FROM verified_move), ?2)",
         params![endpoint, match_id, sport, lead_ms],
     )?;
     Ok(())
 }
 
-/// Every reminder in full, sent and unsent — the sender loads these each tick to
-/// reconcile against the latest match start times (see
-/// [`crate::cache::reschedule_plan`]). Sent rows are included so a cancellation is
-/// still announced after every timer for the match has already fired; the plan
-/// only *reschedules* the unsent ones.
-///
-/// # Errors
-///
-/// Returns a `rusqlite::Error` if the underlying SQLite call fails.
-pub fn all_reminders(conn: &Connection) -> rusqlite::Result<Vec<Reminder>> {
-    let mut stmt = conn.prepare(&format!("SELECT {REMINDER_COLS}, sent FROM reminders"))?;
+/// Include sent rows so cancellations can be announced after a timer fired.
+pub(crate) fn reminders_for_reschedule(conn: &Connection) -> rusqlite::Result<Vec<Reminder>> {
+    load_reminders(conn, REMINDER_MATCH_AVAILABLE)
+}
+
+#[cfg(test)]
+pub(crate) fn all_reminders(conn: &Connection) -> rusqlite::Result<Vec<Reminder>> {
+    load_reminders(conn, "1")
+}
+
+fn load_reminders(conn: &Connection, filter: &str) -> rusqlite::Result<Vec<Reminder>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {REMINDER_COLS}, sent FROM reminders WHERE {filter}"
+    ))?;
     let rows = stmt.query_map([], |r| {
         Ok(Reminder {
             endpoint: r.get(0)?,
@@ -2189,34 +2431,27 @@ mod tests {
 
     #[test]
     fn replace_tft_tournament_drops_superseded_rows_only() {
-        // Reuse the existing `sample(id, begin_at)` helper (builds a LoL match),
-        // overriding it into a TFT tournament row.
         let mut conn = open(":memory:").unwrap();
         let now = Timestamp::now();
         let ms = now.as_millisecond();
         let cutoff = (now - SignedDuration::from_hours(30 * 24)).as_millisecond();
-        let tft = |id: i64, tourn: &str| {
-            let mut m = sample(id, now);
-            m.sport = Sport::Tft;
-            m.league = "TFT".into();
-            m.series_name = tourn.into();
-            m
-        };
+        let tft = |id, tourn| tft_row(id, tourn, ms, false);
         // A non-TFT match that happens to share series_name "X" must NOT be touched.
         let mut other = sample(20, now);
-        other.series_name = "X".into(); // same series_name, different sport (LoL)
+        other.series_name = "X".into();
+        other.league_url = tft(1, "X").league_url;
         // A tier-3 ghost (id 1) + two current per-day rows (2,3) for tournament X,
         // plus an unrelated tournament Y (id 9) that must be untouched.
         upsert_and_prune(
             &mut conn,
-            &[tft(1, "X"), tft(2, "X"), tft(3, "X"), tft(9, "Y"), other],
+            &[tft(1, "X"), tft(9, "Y"), other],
             ms,
             cutoff,
             &[],
         )
         .unwrap();
         // Keep only the current rows for X.
-        replace_tft_tournament(&conn, "X", &[2, 3], &[2, 3], ms).unwrap();
+        apply_tft_test_poll(&mut conn, &[tft(2, "X"), tft(3, "X")], &[], (1, None), ms);
         let ids: Vec<i64> = load_all(&conn).unwrap().iter().map(|m| m.id).collect();
         assert!(!ids.contains(&1), "tier-3 ghost dropped");
         assert!(ids.contains(&2) && ids.contains(&3), "current rows kept");
@@ -2233,6 +2468,9 @@ mod tests {
         m.sport = Sport::Tft;
         m.league = "TFT".into();
         m.series_name = tournament.into();
+        m.league_url = Some(format!(
+            "https://competetft.com/en-US/tournament/{tournament}/overview"
+        ));
         m.date_only = date_only;
         m
     }
@@ -2270,6 +2508,730 @@ mod tests {
         ("tft".into(), old_id, new_id)
     }
 
+    fn upgrade_row(id: i64, url: &str, at: &str, date_only: bool) -> NormalizedMatch {
+        let start: Timestamp = at.parse().unwrap();
+        let mut row = tft_row(id, "Cup 2026", start.as_millisecond(), date_only);
+        row.league_url = Some(url.to_string());
+        row
+    }
+
+    fn upgrade_now() -> i64 {
+        "2026-12-17T00:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond()
+    }
+
+    fn apply_tft_test_poll(
+        conn: &mut Connection,
+        rows: &[NormalizedMatch],
+        legacy: &[(i64, i64)],
+        range: (i64, Option<i64>),
+        now_ms: i64,
+    ) {
+        let poll = TournamentPoll {
+            url: rows[0].league_url.clone().unwrap(),
+            legacy_claims: legacy.iter().map(|&(old, _)| old).chain(range.1).collect(),
+            sessions: rows
+                .iter()
+                .map(|r| crate::tft::SessionPoll {
+                    id: r.id,
+                    legacy: legacy.iter().find(|(_, id)| *id == r.id).map(|&(old, _)| {
+                        LegacySession {
+                            id: old,
+                            stage_qualified: true,
+                            requires_date_only: false,
+                        }
+                    }),
+                    alternate_legacy: None,
+                    nominal_start: None,
+                })
+                .collect(),
+            range_id: range.0,
+            legacy_range_id: range.1,
+        };
+        upsert_poll(conn, rows, now_ms, 0, &[], &[poll]).unwrap();
+    }
+
+    #[test]
+    fn stable_tft_upgrade_does_not_move_missing_day_one_to_day_two_at_eight() {
+        let mut conn = open(":memory:").unwrap();
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let day_one = upgrade_row(1, url, "2026-12-18T12:00:00Z", true);
+        let day_two = upgrade_row(2, url, "2026-12-19T12:00:00Z", true);
+        upsert_and_prune(&mut conn, &[day_one, day_two], upgrade_now(), 0, &[]).unwrap();
+        add_reminder(&conn, &tft_reminder(1, "day one")).unwrap();
+        add_reminder(&conn, &tft_reminder(2, "day two")).unwrap();
+        exclude_match(&conn, "day one opt-out", 1, "tft").unwrap();
+        exclude_match(&conn, "day two opt-out", 2, "tft").unwrap();
+
+        let timed_day_two = upgrade_row(12, url, "2026-12-19T08:00:00Z", false);
+        for _ in 0..2 {
+            apply_tft_test_poll(
+                &mut conn,
+                std::slice::from_ref(&timed_day_two),
+                &[(2, 12)],
+                (10, None),
+                upgrade_now(),
+            );
+            assert_eq!(moves(&conn), [tft_move(2, 12)]);
+            assert_eq!(reminder_keys(&conn), [key("day two", 12, "tft")]);
+            assert_eq!(exclusion_keys(&conn), [key("day two opt-out", 12, "tft")]);
+        }
+    }
+
+    #[test]
+    fn stable_tft_upgrade_scopes_unique_legacy_moves_to_the_tournament_url() {
+        let mut conn = open(":memory:").unwrap();
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let other = "https://competetft.com/en-US/tournament/456/overview";
+        let rows = [
+            upgrade_row(1, url, "2026-12-18T12:00:00Z", true),
+            upgrade_row(2, url, "2026-12-19T12:00:00Z", true),
+            upgrade_row(3, other, "2026-12-20T12:00:00Z", true),
+        ];
+        upsert_and_prune(&mut conn, &rows, upgrade_now(), 0, &[]).unwrap();
+        conn.execute(
+            "INSERT INTO match_moves (sport, old_id, new_id, begin_at_ms)
+             VALUES ('tft', 99, 1, ?1)",
+            [rows[0].begin_at.as_millisecond()],
+        )
+        .unwrap();
+        add_reminder(&conn, &tft_reminder(1, "exact")).unwrap();
+        add_reminder(&conn, &tft_reminder(2, "ambiguous")).unwrap();
+        add_reminder(&conn, &tft_reminder(3, "another tournament")).unwrap();
+        exclude_match(&conn, "opted out", 1, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(11, "opted out")).unwrap();
+
+        let mut renamed = upgrade_row(11, url, "2026-12-21T21:00:00Z", false);
+        renamed.series_name = "Renamed Cup 2026".into();
+        apply_tft_test_poll(
+            &mut conn,
+            &[
+                renamed,
+                upgrade_row(12, url, "2026-12-22T21:00:00Z", false),
+                upgrade_row(13, url, "2026-12-23T21:00:00Z", false),
+                upgrade_row(14, url, "2026-12-24T21:00:00Z", false),
+            ],
+            &[(1, 11), (2, 12), (2, 13), (3, 14)],
+            (10, None),
+            upgrade_now(),
+        );
+        let browser = [1, 2, 3, 99].map(|id| ("tft".into(), id));
+        assert_eq!(
+            match_moves_for(&conn, &browser)
+                .unwrap()
+                .iter()
+                .map(|m| (m.old_id, m.new_id))
+                .collect::<Vec<_>>(),
+            [(1, 11), (99, 11)]
+        );
+        assert_eq!(
+            reminder_keys(&conn),
+            [key("another tournament", 3, "tft"), key("exact", 11, "tft")]
+        );
+        assert_eq!(exclusion_keys(&conn), [key("opted out", 11, "tft")]);
+        let stored: HashSet<_> = load_all(&conn).unwrap().iter().map(|r| r.id).collect();
+        assert_eq!(stored, HashSet::from([3, 11, 12, 13, 14]));
+    }
+
+    #[test]
+    fn stable_tft_upgrade_splits_only_an_identified_range() {
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        for range in [1, 9, 10] {
+            let mut conn = open(":memory:").unwrap();
+            let placeholder = upgrade_row(range, url, "2026-12-18T12:00:00Z", true);
+            upsert_and_prune(&mut conn, &[placeholder], upgrade_now(), 0, &[]).unwrap();
+            add_reminder(&conn, &tft_reminder(range, "range")).unwrap();
+            let stages = [
+                upgrade_row(11, url, "2026-12-18T12:00:00Z", true),
+                upgrade_row(12, url, "2026-12-20T03:00:00Z", false),
+            ];
+            apply_tft_test_poll(
+                &mut conn,
+                &stages,
+                &[(2, 11), (3, 12)],
+                (10, Some(1)),
+                upgrade_now(),
+            );
+            if range == 9 {
+                assert_eq!(moves(&conn), []);
+                assert_eq!(reminder_keys(&conn), []);
+            } else {
+                assert_eq!(moves(&conn), [tft_move(range, 11)]);
+                assert_eq!(reminder_keys(&conn), [key("range", 11, "tft")]);
+            }
+        }
+    }
+
+    #[test]
+    fn stable_tft_time_loss_preserves_a_confirmed_start() {
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        for old_id in [1, 11] {
+            let mut conn = open(":memory:").unwrap();
+            let timed = upgrade_row(old_id, url, "2026-12-18T21:00:00Z", false);
+            let confirmed_start = timed.begin_at;
+            upsert_and_prune(&mut conn, &[timed], upgrade_now(), 0, &[]).unwrap();
+            add_reminder(&conn, &tft_reminder(old_id, "timer")).unwrap();
+            let fallback = upgrade_row(11, url, "2026-12-18T12:00:00Z", true);
+            apply_tft_test_poll(
+                &mut conn,
+                &[fallback],
+                &[(1, 11)],
+                (10, None),
+                upgrade_now(),
+            );
+            let rows = load_all(&conn).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, 11);
+            assert_eq!(rows[0].begin_at, confirmed_start);
+            assert!(!rows[0].date_only);
+            assert_eq!(reminder_keys(&conn), [key("timer", 11, "tft")]);
+        }
+    }
+
+    #[test]
+    fn stable_tft_review_recovers_confirmed_time_after_a_stage_is_omitted() {
+        use crate::tft::session_id;
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let a = session_id("123", Some("101"));
+        let b = session_id("123", Some("102"));
+        let range = (session_id("123", None), None);
+        let confirmed = upgrade_row(a, url, "2026-12-18T21:00:00Z", false);
+        let newer = upgrade_row(a, url, "2026-12-18T22:00:00Z", false);
+        let other = upgrade_row(b, url, "2026-12-19T20:00:00Z", false);
+        let fallback = [
+            upgrade_row(a, url, "2026-12-18T12:00:00Z", true),
+            upgrade_row(b, url, "2026-12-19T12:00:00Z", true),
+        ];
+        let mut conn = open(":memory:").unwrap();
+        for timed in [confirmed, newer] {
+            apply_tft_test_poll(
+                &mut conn,
+                &[timed.clone(), other.clone()],
+                &[],
+                range,
+                upgrade_now(),
+            );
+            apply_tft_test_poll(
+                &mut conn,
+                std::slice::from_ref(&other),
+                &[],
+                range,
+                upgrade_now(),
+            );
+            assert_eq!(
+                load_all(&conn)
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.id)
+                    .collect::<Vec<_>>(),
+                [b]
+            );
+            apply_tft_test_poll(&mut conn, &fallback, &[], range, upgrade_now());
+            let stage = load_all(&conn)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == a)
+                .unwrap();
+            assert_eq!(stage.begin_at, timed.begin_at);
+            assert!(!stage.date_only);
+            apply_tft_test_poll(
+                &mut conn,
+                std::slice::from_ref(&other),
+                &[],
+                range,
+                upgrade_now(),
+            );
+        }
+
+        let cutoff = "2026-12-19T00:00:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        upsert_and_prune(&mut conn, &[], upgrade_now(), cutoff, &[]).unwrap();
+        apply_tft_test_poll(&mut conn, &fallback, &[], range, upgrade_now());
+        let stage = load_all(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == a)
+            .unwrap();
+        assert!(stage.date_only);
+        assert_eq!(stage.begin_at, fallback[0].begin_at);
+    }
+
+    #[test]
+    fn stable_tft_review_range_uses_the_fresh_stage_order() {
+        use crate::tft::session_id;
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let a = session_id("123", Some("101"));
+        let b = session_id("123", Some("102"));
+        let range = session_id("123", None);
+        let original = upgrade_row(a, url, "2026-12-18T08:00:00Z", false);
+        let original_start = original.begin_at;
+        let placeholder = upgrade_row(range, url, "2026-12-18T12:00:00Z", true);
+        let mut conn = open(":memory:").unwrap();
+        for row in [original, placeholder] {
+            apply_tft_test_poll(&mut conn, &[row], &[], (range, None), upgrade_now());
+        }
+        add_reminder(&conn, &tft_reminder(range, "timer")).unwrap();
+        exclude_match(&conn, "opt-out", range, "tft").unwrap();
+
+        let stages = [
+            upgrade_row(b, url, "2026-12-18T12:00:00Z", true),
+            upgrade_row(a, url, "2026-12-19T12:00:00Z", true),
+        ];
+        apply_tft_test_poll(&mut conn, &stages, &[], (range, None), upgrade_now());
+        assert_eq!(moves(&conn), [tft_move(range, b)]);
+        assert_eq!(reminder_keys(&conn), [key("timer", b, "tft")]);
+        assert_eq!(exclusion_keys(&conn), [key("opt-out", b, "tft")]);
+        let returning = load_all(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == a)
+            .unwrap();
+        assert_eq!(returning.begin_at, original_start);
+        assert!(!returning.date_only);
+    }
+
+    #[test]
+    fn stable_tft_review_range_does_not_move_if_the_selected_stage_started() {
+        use crate::tft::session_id;
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let a = session_id("123", Some("101"));
+        let b = session_id("123", Some("102"));
+        let range = session_id("123", None);
+        let original = upgrade_row(b, url, "2026-12-17T08:00:00Z", false);
+        let placeholder = upgrade_row(range, url, "2026-12-18T12:00:00Z", true);
+        let mut conn = open(":memory:").unwrap();
+        let initial = "2026-12-16T00:00:00Z".parse::<Timestamp>().unwrap();
+        for row in [original, placeholder] {
+            apply_tft_test_poll(
+                &mut conn,
+                &[row],
+                &[],
+                (range, None),
+                initial.as_millisecond(),
+            );
+        }
+        add_reminder(&conn, &tft_reminder(range, "timer")).unwrap();
+        exclude_match(&conn, "opt-out", range, "tft").unwrap();
+
+        let stages = [
+            upgrade_row(b, url, "2026-12-18T12:00:00Z", true),
+            upgrade_row(a, url, "2026-12-18T17:00:00Z", false),
+        ];
+        let split = "2026-12-18T10:00:00Z".parse::<Timestamp>().unwrap();
+        apply_tft_test_poll(
+            &mut conn,
+            &stages,
+            &[],
+            (range, None),
+            split.as_millisecond(),
+        );
+        assert_eq!(moves(&conn), []);
+        assert_eq!(reminder_keys(&conn), []);
+        assert_eq!(exclusion_keys(&conn), []);
+    }
+
+    #[test]
+    fn stable_tft_final_review_holds_date_only_preferences_through_an_omission() {
+        use crate::tft::session_id;
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let a = upgrade_row(
+            session_id("123", Some("101")),
+            url,
+            "2026-12-18T12:00:00Z",
+            true,
+        );
+        let b = upgrade_row(
+            session_id("123", Some("102")),
+            url,
+            "2026-12-19T12:00:00Z",
+            true,
+        );
+        let range = (session_id("123", None), None);
+        let mut conn = open(":memory:").unwrap();
+        apply_tft_test_poll(
+            &mut conn,
+            &[a.clone(), b.clone()],
+            &[],
+            range,
+            upgrade_now(),
+        );
+        exclude_match(&conn, "opt-out", a.id, "tft").unwrap();
+        let mut timer = tft_reminder(a.id, "custom");
+        timer.notify_at_ms = a.begin_at.as_millisecond() - timer.lead_ms;
+        add_reminder(&conn, &timer).unwrap();
+        assert_eq!(due_reminders(&conn, timer.notify_at_ms).unwrap().len(), 1);
+
+        apply_tft_test_poll(
+            &mut conn,
+            std::slice::from_ref(&b),
+            &[],
+            range,
+            upgrade_now(),
+        );
+        assert_eq!(reminder_keys(&conn), [key("custom", a.id, "tft")]);
+        assert_eq!(exclusion_keys(&conn), [key("opt-out", a.id, "tft")]);
+        assert_eq!(due_reminders(&conn, timer.notify_at_ms).unwrap().len(), 0);
+        assert_eq!(reminders_for_reschedule(&conn).unwrap().len(), 0);
+        apply_tft_test_poll(
+            &mut conn,
+            &[a.clone(), b.clone()],
+            &[],
+            range,
+            timer.notify_at_ms,
+        );
+        assert_eq!(exclusion_keys(&conn), [key("opt-out", a.id, "tft")]);
+        assert_eq!(due_reminders(&conn, timer.notify_at_ms).unwrap().len(), 1);
+        assert_eq!(reminders_for_reschedule(&conn).unwrap().len(), 1);
+
+        apply_tft_test_poll(&mut conn, &[b], &[], range, timer.notify_at_ms);
+        upsert_and_prune(
+            &mut conn,
+            &[],
+            upgrade_now(),
+            a.begin_at.as_millisecond() + 1,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(exclusion_keys(&conn), []);
+        assert_eq!(reminder_keys(&conn), []);
+    }
+
+    #[test]
+    fn stable_tft_return_at_a_later_start_blocks_delivery_until_rescheduled() {
+        use crate::{cache::reschedule_plan, tft::session_id};
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let day_one = session_id("123", Some("101"));
+        let date_only = upgrade_row(day_one, url, "2026-12-18T12:00:00Z", true);
+        let timed = upgrade_row(day_one, url, "2026-12-18T20:00:00Z", false);
+        let day_two = upgrade_row(
+            session_id("123", Some("102")),
+            url,
+            "2026-12-19T08:00:00Z",
+            false,
+        );
+        let range = (session_id("123", None), None);
+        let mut conn = open(":memory:").unwrap();
+        let mut timer = tft_reminder(day_one, "custom");
+        timer.notify_at_ms = date_only.begin_at.as_millisecond() - timer.lead_ms;
+        apply_tft_test_poll(
+            &mut conn,
+            &[date_only, day_two.clone()],
+            &[],
+            range,
+            upgrade_now(),
+        );
+        add_reminder(&conn, &timer).unwrap();
+        let old_notify = timer.notify_at_ms;
+        assert_eq!(due_reminders(&conn, old_notify).unwrap().len(), 1);
+
+        let partial = [day_two.clone()];
+        apply_tft_test_poll(&mut conn, &partial, &[], range, upgrade_now());
+        assert!(due_reminders(&conn, old_notify).unwrap().is_empty());
+        let refreshed = [timed, day_two];
+        apply_tft_test_poll(&mut conn, &refreshed, &[], range, old_notify);
+
+        // SQLite has the later start; the sender can still see the partial snapshot.
+        let stale = reminders_for_reschedule(&conn).unwrap();
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].notify_at_ms, old_notify);
+        assert!(
+            reschedule_plan(&stale, &partial, old_notify)
+                .updates
+                .is_empty()
+        );
+        assert!(
+            due_reminders(&conn, old_notify).unwrap().is_empty(),
+            "the timer must not fire at its original time after the later start commits"
+        );
+
+        let plan = reschedule_plan(&stale, &refreshed, old_notify);
+        let [updated] = plan.updates.as_slice() else {
+            panic!("expected one timer update");
+        };
+        let corrected_notify = refreshed[0].begin_at.as_millisecond() - timer.lead_ms;
+        assert_eq!(updated.notify_at_ms, corrected_notify);
+        update_reminder_schedule(&conn, updated).unwrap();
+        assert!(
+            due_reminders(&conn, corrected_notify - 1)
+                .unwrap()
+                .is_empty()
+        );
+        let due = due_reminders(&conn, corrected_notify).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].match_id, day_one);
+        assert_eq!(due[0].notify_at_ms, corrected_notify);
+    }
+
+    #[test]
+    fn stable_tft_moved_timer_links_to_the_new_row_before_rescheduling() {
+        use crate::{tft::session_id, types::match_path};
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let old_id = crate::tft::legacy_session_id("Cup 2026", "Day 1");
+        let id = session_id("123", Some("101"));
+        let mut row = upgrade_row(old_id, url, "2026-12-18T20:00:00Z", false);
+        let mut timer = tft_reminder(old_id, "custom");
+        timer.url = match_path(Sport::Tft, old_id);
+        timer.notify_at_ms = row.begin_at.as_millisecond() - timer.lead_ms;
+        let mut conn = open(":memory:").unwrap();
+        upsert_and_prune(&mut conn, std::slice::from_ref(&row), upgrade_now(), 0, &[]).unwrap();
+        add_reminder(&conn, &timer).unwrap();
+        row.id = id;
+        apply_tft_test_poll(
+            &mut conn,
+            &[row],
+            &[(old_id, id)],
+            (session_id("123", None), None),
+            timer.notify_at_ms,
+        );
+
+        let due = due_reminders(&conn, timer.notify_at_ms).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].match_id, id);
+        assert_eq!(due[0].url, match_path(Sport::Tft, id));
+    }
+
+    #[test]
+    fn stable_tft_same_stage_moves_preserve_fired_leads_without_rearming() {
+        use crate::tft::{legacy_session_id, session_id};
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let range = session_id("123", None);
+        let id = session_id("123", Some("101"));
+        for (old_id, same_stage) in [
+            (legacy_session_id("Cup 2026", "Day 1\u{1f}101"), true),
+            (range, false),
+        ] {
+            let mut conn = open(":memory:").unwrap();
+            let old = upgrade_row(old_id, url, "2026-12-18T12:00:00Z", !same_stage);
+            let fresh = upgrade_row(id, url, "2026-12-18T20:00:00Z", false);
+            upsert_and_prune(&mut conn, std::slice::from_ref(&old), upgrade_now(), 0, &[]).unwrap();
+            for endpoint in ["vacant", "occupied"] {
+                let mut fired = tft_reminder(old_id, endpoint);
+                fired.notify_at_ms = old.begin_at.as_millisecond() - fired.lead_ms;
+                add_reminder(&conn, &fired).unwrap();
+                mark_reminder_sent(&conn, endpoint, old_id, "tft", fired.lead_ms).unwrap();
+                if endpoint == "occupied" {
+                    let mut dest = tft_reminder(id, endpoint);
+                    dest.notify_at_ms = fresh.begin_at.as_millisecond() - dest.lead_ms;
+                    add_reminder(&conn, &dest).unwrap();
+                }
+            }
+            let mut other_lead = tft_reminder(old_id, "occupied");
+            other_lead.lead_ms = HOUR_MS;
+            other_lead.notify_at_ms = old.begin_at.as_millisecond() - HOUR_MS;
+            add_reminder(&conn, &other_lead).unwrap();
+            let same_stage_keys = [(old_id, id)];
+            apply_tft_test_poll(
+                &mut conn,
+                std::slice::from_ref(&fresh),
+                if same_stage { &same_stage_keys } else { &[] },
+                (range, None),
+                old.begin_at.as_millisecond(),
+            );
+            assert_eq!(moves(&conn), [tft_move(old_id, id)]);
+            for endpoint in ["vacant", "occupied"] {
+                let mut refreshed = tft_reminder(id, endpoint);
+                refreshed.notify_at_ms = fresh.begin_at.as_millisecond() - refreshed.lead_ms;
+                add_reminder_if_absent(&conn, &refreshed).unwrap();
+                let timer = all_reminders(&conn)
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| {
+                        r.match_id == id && r.endpoint == endpoint && r.lead_ms == refreshed.lead_ms
+                    })
+                    .unwrap();
+                assert_eq!(timer.sent, same_stage, "{endpoint}, old id {old_id}");
+                assert_eq!(timer.notify_at_ms, refreshed.notify_at_ms);
+            }
+            assert!(all_reminders(&conn).unwrap().iter().any(|r| {
+                r.match_id == id && r.endpoint == "occupied" && r.lead_ms == HOUR_MS && !r.sent
+            }));
+        }
+    }
+
+    #[test]
+    fn stable_tft_late_acknowledgment_follows_only_a_verified_stage_move() {
+        use crate::tft::{legacy_session_id, session_id};
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let range = session_id("123", None);
+        let id = session_id("123", Some("101"));
+        for (old_id, verified) in [
+            (range, false),
+            (legacy_session_id("Cup 2026", "Day 1\u{1f}101"), true),
+        ] {
+            let mut conn = open(":memory:").unwrap();
+            let old = upgrade_row(old_id, url, "2026-12-18T12:00:00Z", !verified);
+            let new = upgrade_row(id, url, "2026-12-18T20:00:00Z", false);
+            let old_start = old.begin_at.as_millisecond();
+            let new_start = new.begin_at.as_millisecond();
+            upsert_and_prune(&mut conn, &[old], upgrade_now(), 0, &[]).unwrap();
+            let mut timer = tft_reminder(old_id, "subscriber");
+            timer.notify_at_ms = old_start - timer.lead_ms;
+            add_reminder(&conn, &timer).unwrap();
+            let due = due_reminders(&conn, timer.notify_at_ms).unwrap();
+            assert_eq!(due.len(), 1);
+            let sent = &due[0];
+
+            let legacy = [(old_id, id)];
+            apply_tft_test_poll(
+                &mut conn,
+                &[new],
+                if verified { &legacy } else { &[] },
+                (range, None),
+                timer.notify_at_ms,
+            );
+            assert_eq!(moves(&conn), [tft_move(old_id, id)]);
+            let mut another_lead = tft_reminder(id, "subscriber");
+            another_lead.lead_ms = HOUR_MS;
+            another_lead.notify_at_ms = new_start - another_lead.lead_ms;
+            add_reminder(&conn, &another_lead).unwrap();
+            let mut another_endpoint = tft_reminder(id, "other");
+            another_endpoint.notify_at_ms = new_start - another_endpoint.lead_ms;
+            add_reminder(&conn, &another_endpoint).unwrap();
+
+            mark_reminder_sent(
+                &conn,
+                &sent.endpoint,
+                sent.match_id,
+                &sent.sport,
+                sent.lead_ms,
+            )
+            .unwrap();
+            let load = || {
+                let mut keys: Vec<_> = all_reminders(&conn)
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| (r.match_id, r.endpoint, r.lead_ms, r.sent))
+                    .collect();
+                keys.sort();
+                keys
+            };
+            assert_eq!(
+                load(),
+                [
+                    (id, "other".into(), timer.lead_ms, false),
+                    (id, "subscriber".into(), timer.lead_ms, verified),
+                    (id, "subscriber".into(), HOUR_MS, false),
+                ],
+            );
+            if verified {
+                prune_reminders(&conn, old_start + 1).unwrap();
+                timer.match_id = id;
+                timer.notify_at_ms = new_start - timer.lead_ms;
+                add_reminder_if_absent(&conn, &timer).unwrap();
+                assert!(load().contains(&(id, timer.endpoint, timer.lead_ms, true)));
+            }
+        }
+    }
+
+    #[test]
+    fn stable_tft_preexisting_move_is_not_verified_for_acknowledgments() {
+        // Share an in-memory DB so `open` runs the real schema upgrade.
+        let path = "file:stable_tft_preexisting_move?mode=memory&cache=shared";
+        let old_conn = Connection::open(path).unwrap();
+        old_conn
+            .execute_batch(
+                "CREATE TABLE match_moves (
+                     sport TEXT NOT NULL, old_id INTEGER NOT NULL, new_id INTEGER NOT NULL,
+                     begin_at_ms INTEGER NOT NULL, PRIMARY KEY (sport, old_id)
+                 );
+                 INSERT INTO match_moves VALUES ('tft', 10, 11, 900100);",
+            )
+            .unwrap();
+        let conn = open(path).unwrap();
+        assert_eq!(moves(&conn), [tft_move(10, 11)]);
+        let timer = tft_reminder(11, "subscriber");
+        add_reminder(&conn, &timer).unwrap();
+        mark_reminder_sent(&conn, &timer.endpoint, 10, "tft", timer.lead_ms).unwrap();
+        let rows = all_reminders(&conn).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].match_id, 11);
+        assert!(!rows[0].sent);
+    }
+
+    #[test]
+    fn stable_tft_due_timers_use_the_reschedule_jitter_boundary() {
+        use crate::{cache::reschedule_plan, tft::session_id, types::match_path};
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let id = session_id("123", Some("101"));
+        for (start, waits_for_retime) in [
+            ("2026-12-18T20:00:30Z", false),
+            ("2026-12-18T20:01:00Z", true),
+        ] {
+            let mut conn = open(":memory:").unwrap();
+            let original = upgrade_row(id, url, "2026-12-18T20:00:00Z", false);
+            let shifted = upgrade_row(id, url, start, false);
+            let mut timer = tft_reminder(id, "custom");
+            timer.url = match_path(Sport::Tft, id);
+            timer.notify_at_ms = original.begin_at.as_millisecond() - timer.lead_ms;
+            let old_notify = timer.notify_at_ms;
+            upsert_and_prune(&mut conn, &[original], upgrade_now(), 0, &[]).unwrap();
+            add_reminder(&conn, &timer).unwrap();
+            assert_eq!(due_reminders(&conn, old_notify).unwrap().len(), 1);
+
+            let matches = [shifted];
+            upsert_and_prune(&mut conn, &matches, old_notify, 0, &[]).unwrap();
+            let pending = reminders_for_reschedule(&conn).unwrap();
+            let plan = reschedule_plan(&pending, &matches, old_notify);
+            assert_eq!(plan.updates.len(), usize::from(waits_for_retime), "{start}");
+            assert!(plan.alerts.is_empty(), "{start}");
+            assert_eq!(
+                due_reminders(&conn, old_notify).unwrap().len(),
+                usize::from(!waits_for_retime),
+                "{start}: delivery must wait only when the planner retimes"
+            );
+            if let [updated] = plan.updates.as_slice() {
+                update_reminder_schedule(&conn, updated).unwrap();
+                let corrected_notify = matches[0].begin_at.as_millisecond() - timer.lead_ms;
+                assert_eq!(updated.notify_at_ms, corrected_notify);
+                assert_eq!(due_reminders(&conn, corrected_notify).unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn stable_tft_final_review_retires_unmatched_timers_and_suppresses_late_arms() {
+        use crate::tft::{legacy_session_id, session_id};
+        let url = "https://competetft.com/en-US/tournament/123/overview";
+        let id = legacy_session_id("Cup 2026", "Day 1");
+        let original = upgrade_row(id, url, "2026-12-18T20:00:00Z", false);
+        let mut timer = tft_reminder(id, "old");
+        timer.notify_at_ms = original.begin_at.as_millisecond() - timer.lead_ms;
+        let mut conn = open(":memory:").unwrap();
+        upsert_and_prune(&mut conn, &[original], upgrade_now(), 0, &[]).unwrap();
+        add_reminder(&conn, &timer).unwrap();
+        assert_eq!(due_reminders(&conn, timer.notify_at_ms).unwrap().len(), 1);
+
+        let replacement = upgrade_row(
+            session_id("123", Some("101")),
+            url,
+            "2026-12-18T21:00:00Z",
+            false,
+        );
+        let new_legacy = legacy_session_id("Cup 2026", "Final");
+        let correspondences = [(new_legacy, replacement.id)];
+        apply_tft_test_poll(
+            &mut conn,
+            &[replacement],
+            &correspondences,
+            (session_id("123", None), None),
+            upgrade_now(),
+        );
+        assert_eq!(moves(&conn), []);
+        assert_eq!(due_reminders(&conn, timer.notify_at_ms).unwrap().len(), 0);
+        assert_eq!(reminder_keys(&conn), []);
+
+        timer.endpoint = "late".into();
+        add_reminder_if_absent(&conn, &timer).unwrap();
+        assert_eq!(due_reminders(&conn, timer.notify_at_ms).unwrap().len(), 0);
+        assert_eq!(reminders_for_reschedule(&conn).unwrap().len(), 0);
+        prune_reminders(&conn, timer.notify_at_ms + timer.lead_ms + 1).unwrap();
+        assert_eq!(reminder_keys(&conn), []);
+    }
+
     fn moves(conn: &Connection) -> Vec<(String, i64, i64)> {
         let mut stmt = conn
             .prepare("SELECT sport, old_id, new_id FROM match_moves ORDER BY sport, old_id")
@@ -2305,6 +3267,7 @@ mod tests {
             id,
             begin_at_ms: at * HOUR_MS,
             date_only: false,
+            nominal_start_ms: None,
         }
     }
 
@@ -2312,130 +3275,51 @@ mod tests {
     fn dated(id: i64, at: i64) -> TftRow {
         TftRow {
             date_only: true,
+            nominal_start_ms: Some(at * HOUR_MS),
             ..timed(id, at)
         }
-    }
-
-    #[test]
-    fn move_targets_gives_a_timed_row_the_closest_timed_row() {
-        let d = timed(1, 100);
-        let one = |kept: &[TftRow]| move_targets(&[d], kept, 0);
-        assert_eq!(one(&[timed(2, 98), timed(3, 101)]), [(1, 3)]);
-        assert_eq!(one(&[timed(2, -1), timed(3, 105)]), [(1, 3)]);
-        // The closest row has started: the dropped row is matched to it and
-        // moves nowhere, rather than onto the next closest.
-        assert_eq!(
-            move_targets(&[timed(1, 1)], &[timed(2, -1), timed(3, 5)], 0),
-            []
-        );
-        // The window is 13 h either way, exclusive.
-        assert_eq!(one(&[timed(2, 113)]), []);
-        assert_eq!(one(&[timed(2, 87)]), []);
-        // A timed row moves only onto a timed one.
-        assert_eq!(one(&[dated(2, 101), timed(3, 106)]), [(1, 3)]);
-        assert_eq!(one(&[dated(2, 101)]), []);
-        // A tie goes to the earlier row, then the lower id.
-        assert_eq!(one(&[timed(3, 102), timed(2, 98)]), [(1, 2)]);
-        assert_eq!(one(&[timed(5, 101), timed(4, 101)]), [(1, 4)]);
-        // A started row moves nowhere.
-        assert_eq!(move_targets(&[timed(1, -1)], &[timed(2, 1)], 0), []);
-    }
-
-    #[test]
-    fn move_targets_gives_each_kept_row_to_one_dropped_row() {
-        // The earlier dropped row takes the row both are closest to.
-        assert_eq!(
-            move_targets(
-                &[timed(2, 101), timed(1, 100)],
-                &[timed(10, 101), timed(11, 110)],
-                0
-            ),
-            [(1, 10), (2, 11)]
-        );
-        // Dropped rows at the same start go in id order.
-        assert_eq!(
-            move_targets(&[timed(2, 100), timed(1, 100)], &[timed(10, 100)], 0),
-            [(1, 10)]
-        );
     }
 
     /// Midnight UTC of a day D, in hours: `D + 12` is a date-only row's anchor.
     const D: i64 = 40 * 24;
 
     #[test]
-    fn move_targets_matches_before_it_looks_at_the_clock() {
-        // An EU day at 17:00 UTC, first listed after its noon anchor has passed:
-        // its own row still takes it, and the next date, not listed yet, gets
-        // nothing.
+    fn range_target_does_not_skip_a_stage_that_has_already_started() {
+        let range = dated(1, D + 12);
+        // A range can still follow a real start after its noon anchor passes.
         assert_eq!(
-            move_targets(
-                &[dated(1, D + 12), dated(2, D + 36)],
-                &[timed(11, D + 17)],
-                (D + 14) * HOUR_MS
+            range_target(
+                range,
+                [timed(11, D + 17)].into_iter(),
+                (D + 14) * HOUR_MS,
+                &HashMap::new(),
+                false,
             ),
-            [(1, 11)]
+            Some(11)
         );
-        // APAC: day 1's broadcast, 20:00 UTC the day before its date, has
-        // started, so day 1 moves nowhere and the later days keep their own.
+        // An APAC evening UTC broadcast on the day before the local date
+        // takes precedence even if it has started and the next day hasn't.
         assert_eq!(
-            move_targets(
-                &[dated(1, D + 12), dated(2, D + 36), dated(3, D + 60)],
-                &[timed(11, D - 4), timed(12, D + 20), timed(13, D + 44)],
-                D * HOUR_MS
+            range_target(
+                range,
+                [timed(11, D - 4), timed(12, D + 20)].into_iter(),
+                D * HOUR_MS,
+                &HashMap::new(),
+                false,
             ),
-            [(2, 12), (3, 13)]
+            None
         );
     }
 
     #[test]
-    fn move_targets_gives_a_date_only_row_the_earliest_row_on_its_date() {
-        // A range row and the AMER evening broadcasts that replace it: Day 1 is
-        // 19:00 PT on D, 03:00 UTC the next day.
-        assert_eq!(
-            move_targets(
-                &[dated(1, D + 12)],
-                &[timed(2, D + 27), timed(3, D + 51), timed(4, D + 75)],
-                0
-            ),
-            [(1, 2)]
-        );
-        // Per-day rows replaced by AMER evenings go each to their own day.
-        let days = [dated(3, D + 60), dated(1, D + 12), dated(2, D + 36)];
-        assert_eq!(
-            move_targets(
-                &days,
-                &[timed(11, D + 27), timed(12, D + 51), timed(13, D + 75)],
-                0
-            ),
-            [(1, 11), (2, 12), (3, 13)]
-        );
-        // And by NZ mornings, 09:00 NZDT being 20:00 UTC the day before.
-        assert_eq!(
-            move_targets(
-                &days,
-                &[timed(11, D - 4), timed(12, D + 20), timed(13, D + 44)],
-                0
-            ),
-            [(1, 11), (2, 12), (3, 13)]
-        );
-        // The date runs from 25 h before the anchor up to 22 h after.
-        assert_eq!(
-            move_targets(&[dated(1, D + 12)], &[timed(2, D - 13)], 0),
-            [(1, 2)]
-        );
-        assert_eq!(
-            move_targets(&[dated(1, D + 12)], &[timed(2, D + 34)], 0),
-            []
-        );
-        assert_eq!(
-            move_targets(&[dated(1, D + 12)], &[timed(2, D + 35)], 0),
-            []
-        );
-        // A date-only row can move onto another.
-        assert_eq!(
-            move_targets(&[dated(1, D + 12)], &[dated(2, D + 12)], 0),
-            [(1, 2)]
-        );
+    fn range_target_allows_a_stage_anywhere_on_the_ranges_local_start_date() {
+        let range = dated(1, D + 12);
+        let single = |row| range_target(range, std::iter::once(row), 0, &HashMap::new(), false);
+        assert_eq!(single(timed(2, D - 14)), None);
+        assert_eq!(single(timed(2, D - 13)), Some(2));
+        assert_eq!(single(timed(2, D + 33)), Some(2));
+        assert_eq!(single(timed(2, D + 34)), None);
+        assert_eq!(single(dated(2, D + 12)), Some(2));
     }
 
     #[test]
@@ -2447,13 +3331,7 @@ mod tests {
         let h = |n: i64| n * HOUR_MS;
         upsert_and_prune(
             &mut conn,
-            &[
-                // Dropped: the day's date-only range row, at noon UTC.
-                tft_row(1, "X", day0 + h(12), true),
-                // Kept: two broadcast rows on that date; it takes the earlier.
-                tft_row(2, "X", day0 + h(14), false),
-                tft_row(3, "X", day0 + h(9), false),
-            ],
+            &[tft_row(1, "X", day0 + h(12), true)],
             ms,
             cutoff,
             &[],
@@ -2472,7 +3350,16 @@ mod tests {
         // "b" already holds the same timer on row 3.
         add_reminder(&conn, &tft_reminder(3, "b")).unwrap();
         add_reminder(&conn, &reminder(1)).unwrap();
-        replace_tft_tournament(&conn, "X", &[2, 3], &[2, 3], ms).unwrap();
+        apply_tft_test_poll(
+            &mut conn,
+            &[
+                tft_row(2, "X", day0 + h(14), false),
+                tft_row(3, "X", day0 + h(9), false),
+            ],
+            &[],
+            (1, None),
+            ms,
+        );
         assert_eq!(
             reminder_keys(&conn),
             [
@@ -2502,9 +3389,6 @@ mod tests {
                 // and a row that has started.
                 tft_row(1, "X", day0 + h(12), true),
                 tft_row(5, "X", ms - h(1), false),
-                // Kept: the next day, and a row just after the started one.
-                tft_row(2, "X", day0 + h(36), false),
-                tft_row(6, "X", ms + h(1), false),
             ],
             ms,
             cutoff,
@@ -2517,7 +3401,16 @@ mod tests {
         add_reminder(&conn, &tft_reminder(5, "a")).unwrap();
         add_reminder(&conn, &tft_reminder(1, "s")).unwrap();
         mark_reminder_sent(&conn, "s", 1, "tft", 900_000).unwrap();
-        replace_tft_tournament(&conn, "X", &[2, 6], &[2, 6], ms).unwrap();
+        apply_tft_test_poll(
+            &mut conn,
+            &[
+                tft_row(2, "X", day0 + h(36), false),
+                tft_row(6, "X", ms + h(1), false),
+            ],
+            &[],
+            (1, None),
+            ms,
+        );
         assert_eq!(reminder_keys(&conn), [key("s", 1, "tft")]);
         assert_eq!(exclusion_keys(&conn), []);
         assert_eq!(moves(&conn), []);
@@ -2529,90 +3422,69 @@ mod tests {
         let ms = Timestamp::now().as_millisecond();
         let cutoff = ms - 30 * 24 * HOUR_MS;
         let h = |n: i64| n * HOUR_MS;
+        let stage = crate::tft::session_id("X", Some("1"));
         upsert_and_prune(
             &mut conn,
-            &[
-                tft_row(1, "X", ms + h(20), false),
-                tft_row(2, "X", ms + h(21), true),
-            ],
+            &[tft_row(stage, "X", ms + h(20), false)],
             ms,
             cutoff,
             &[],
         )
         .unwrap();
-        exclude_match(&conn, "c", 1, "tft").unwrap();
-        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
-        replace_tft_tournament(&conn, "X", &[2], &[2], ms).unwrap();
-        assert_eq!(reminder_keys(&conn), [key("a", 1, "tft")]);
-        assert_eq!(exclusion_keys(&conn), [key("c", 1, "tft")]);
+        exclude_match(&conn, "c", stage, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(stage, "a")).unwrap();
+        apply_tft_test_poll(
+            &mut conn,
+            &[tft_row(2, "X", ms + h(21), true)],
+            &[],
+            (2, None),
+            ms,
+        );
+        assert_eq!(reminder_keys(&conn), [key("a", stage, "tft")]);
+        assert_eq!(exclusion_keys(&conn), [key("c", stage, "tft")]);
         assert_eq!(moves(&conn), []);
     }
 
     #[test]
-    fn replace_tft_tournament_collapses_chains_and_survives_a_flake() {
-        let mut conn = open(":memory:").unwrap();
+    fn replace_tft_tournament_survives_a_range_fallback() {
+        use crate::tft::session_id;
         let ms = Timestamp::now().as_millisecond();
-        let cutoff = ms - 30 * 24 * HOUR_MS;
         let h = |n: i64| n * HOUR_MS;
-        let (a, b, c) = (
-            tft_row(1, "X", ms + h(50), false),
-            tft_row(2, "X", ms + h(51), false),
-            tft_row(3, "X", ms + h(52), false),
-        );
-        // A row is new when it wasn't stored before the poll, as the poller
-        // reads it off the snapshot.
-        let poll = |conn: &mut Connection, rows: &[NormalizedMatch]| {
-            let before: HashSet<i64> = load_all(conn).unwrap().iter().map(|m| m.id).collect();
-            upsert_and_prune(conn, rows, ms, cutoff, &[]).unwrap();
-            let keep: Vec<i64> = rows.iter().map(|m| m.id).collect();
-            let new: Vec<i64> = keep
-                .iter()
-                .copied()
-                .filter(|id| !before.contains(id))
-                .collect();
-            replace_tft_tournament(conn, &rows[0].series_name, &keep, &new, ms).unwrap();
-        };
-        poll(&mut conn, std::slice::from_ref(&a));
-        exclude_match(&conn, "c", 1, "tft").unwrap();
-        add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
-        poll(&mut conn, std::slice::from_ref(&b));
-        assert_eq!(reminder_keys(&conn), [key("a", 2, "tft")]);
-        assert_eq!(exclusion_keys(&conn), [key("c", 2, "tft")]);
-        assert_eq!(moves(&conn), [tft_move(1, 2)]);
-        poll(&mut conn, std::slice::from_ref(&c));
-        assert_eq!(reminder_keys(&conn), [key("a", 3, "tft")]);
-        assert_eq!(exclusion_keys(&conn), [key("c", 3, "tft")]);
-        assert_eq!(moves(&conn), [tft_move(1, 3), tft_move(2, 3)]);
-        assert_eq!(move_starts(&conn), [(1, ms + h(52)), (2, ms + h(52))]);
-        // A is back: its own entry goes, and the others now lead to it.
-        poll(&mut conn, std::slice::from_ref(&a));
-        assert_eq!(reminder_keys(&conn), [key("a", 1, "tft")]);
-        assert_eq!(exclusion_keys(&conn), [key("c", 1, "tft")]);
-        assert_eq!(moves(&conn), [tft_move(2, 1), tft_move(3, 1)]);
-        assert_eq!(move_starts(&conn), [(2, ms + h(50)), (3, ms + h(50))]);
-
         // One poll loses the broadcast times, so the tournament comes back as a
         // single date-only range row; the next poll has them again.
         let mut conn = open(":memory:").unwrap();
         let day0 = utc_day_after_tomorrow(ms);
-        let d1 = tft_row(11, "Y", day0 + h(10), false);
-        let d2 = tft_row(12, "Y", day0 + h(34), false);
-        let range = tft_row(13, "Y", day0 + h(12), true);
+        let a = session_id("Y", Some("11"));
+        let b = session_id("Y", Some("12"));
+        let range_id = session_id("Y", None);
+        let d1 = tft_row(a, "Y", day0 + h(10), false);
+        let d2 = tft_row(b, "Y", day0 + h(34), false);
+        let range = tft_row(range_id, "Y", day0 + h(12), true);
+        let poll = |conn: &mut Connection, rows: &[NormalizedMatch]| {
+            apply_tft_test_poll(conn, rows, &[], (range_id, None), ms);
+        };
         poll(&mut conn, &[d1.clone(), d2.clone()]);
-        exclude_match(&conn, "c", 12, "tft").unwrap();
-        add_reminder(&conn, &tft_reminder(11, "a")).unwrap();
-        add_reminder(&conn, &tft_reminder(12, "a")).unwrap();
-        let held_reminders = [key("a", 11, "tft"), key("a", 12, "tft")];
-        let held_exclusions = [key("c", 12, "tft")];
+        exclude_match(&conn, "c", b, "tft").unwrap();
+        add_reminder(&conn, &tft_reminder(a, "a")).unwrap();
+        add_reminder(&conn, &tft_reminder(b, "a")).unwrap();
+        let held_reminders = [key("a", a.min(b), "tft"), key("a", a.max(b), "tft")];
+        let held_exclusions = [key("c", b, "tft")];
         poll(&mut conn, std::slice::from_ref(&range));
         assert_eq!(reminder_keys(&conn), held_reminders);
         assert_eq!(exclusion_keys(&conn), held_exclusions);
         assert_eq!(moves(&conn), []);
-        poll(&mut conn, &[d1, d2]);
+        poll(&mut conn, &[d1.clone(), d2]);
         assert_eq!(reminder_keys(&conn), held_reminders);
         assert_eq!(exclusion_keys(&conn), held_exclusions);
         // The range row's own entry, for a browser that starred it during the flake.
-        assert_eq!(moves(&conn), [tft_move(13, 11)]);
+        assert_eq!(moves(&conn), [tft_move(range_id, a)]);
+        assert_eq!(
+            move_starts(&conn),
+            [(range_id, d1.begin_at.as_millisecond())]
+        );
+        // The range can reappear, at which point a new star on it stays put.
+        poll(&mut conn, &[range]);
+        assert_eq!(moves(&conn), []);
     }
 
     #[test]
@@ -2632,11 +3504,13 @@ mod tests {
             &[],
         )
         .unwrap();
-        replace_tft_tournament(&conn, "X", &[2], &[2], ms).unwrap();
+        let target = tft_row(2, "X", ms + h(21), false);
+        let rows = std::slice::from_ref(&target);
+        apply_tft_test_poll(&mut conn, rows, &[(1, 2)], (10, None), ms);
         // The push sender arms from the snapshot, which still holds row 1 until
         // the poll swaps it.
         add_reminder(&conn, &tft_reminder(1, "a")).unwrap();
-        replace_tft_tournament(&conn, "X", &[2], &[], ms).unwrap();
+        apply_tft_test_poll(&mut conn, rows, &[(1, 2)], (10, None), ms);
         assert_eq!(reminder_keys(&conn), [key("a", 2, "tft")]);
         assert_eq!(exclusion_keys(&conn), []);
         assert_eq!(moves(&conn), [tft_move(1, 2)]);
@@ -2664,19 +3538,17 @@ mod tests {
         // Every day comes back from the broadcast feed under a new id, at
         // 17:00 UTC on its date.
         let mut conn = setup();
-        upsert_and_prune(
+        apply_tft_test_poll(
             &mut conn,
             &[
                 tft_row(11, "X", day0 + h(17), false),
                 tft_row(12, "X", day0 + h(41), false),
                 tft_row(13, "X", day0 + h(65), false),
             ],
+            &[(1, 11), (2, 12), (3, 13)],
+            (10, None),
             ms,
-            cutoff,
-            &[],
-        )
-        .unwrap();
-        replace_tft_tournament(&conn, "X", &[11, 12, 13], &[11, 12, 13], ms).unwrap();
+        );
         assert_eq!(
             moves(&conn),
             [tft_move(1, 11), tft_move(2, 12), tft_move(3, 13)]
@@ -2691,19 +3563,17 @@ mod tests {
         );
         // Day 1 keeps its id: the other days still reach their own new rows.
         let mut conn = setup();
-        upsert_and_prune(
+        apply_tft_test_poll(
             &mut conn,
             &[
                 tft_row(1, "X", day0 + h(17), false),
                 tft_row(12, "X", day0 + h(41), false),
                 tft_row(13, "X", day0 + h(65), false),
             ],
+            &[(2, 12), (3, 13)],
+            (10, None),
             ms,
-            cutoff,
-            &[],
-        )
-        .unwrap();
-        replace_tft_tournament(&conn, "X", &[1, 12, 13], &[12, 13], ms).unwrap();
+        );
         assert_eq!(moves(&conn), [tft_move(2, 12), tft_move(3, 13)]);
         assert_eq!(
             reminder_keys(&conn),
@@ -2735,15 +3605,13 @@ mod tests {
         add_reminder(&conn, &tft_reminder(2, "b")).unwrap();
         // The broadcast feed lists Day 1 alone, at 17:00 UTC: it keeps its id
         // and is re-timed, so it replaces neither later day.
-        upsert_and_prune(
+        apply_tft_test_poll(
             &mut conn,
             &[tft_row(1, "X", day0 + h(17), false)],
-            ms,
-            cutoff,
             &[],
-        )
-        .unwrap();
-        replace_tft_tournament(&conn, "X", &[1], &[], ms).unwrap();
+            (10, None),
+            ms,
+        );
         assert_eq!(reminder_keys(&conn), [key("a", 1, "tft")]);
         assert_eq!(exclusion_keys(&conn), []);
         assert_eq!(moves(&conn), []);
@@ -2758,10 +3626,7 @@ mod tests {
         let h = |n: i64| n * HOUR_MS;
         upsert_and_prune(
             &mut conn,
-            &[
-                tft_row(13, "Y", day0 + h(12), true),
-                tft_row(11, "Y", day0 + h(10), false),
-            ],
+            &[tft_row(13, "Y", day0 + h(12), true)],
             ms,
             cutoff,
             &[],
@@ -2769,12 +3634,13 @@ mod tests {
         .unwrap();
         exclude_match(&conn, "a", 13, "tft").unwrap();
         add_reminder(&conn, &tft_reminder(11, "b")).unwrap();
-        replace_tft_tournament(&conn, "Y", &[11], &[11], ms).unwrap();
+        let rows = [tft_row(11, "Y", day0 + h(10), false)];
+        apply_tft_test_poll(&mut conn, &rows, &[], (13, None), ms);
         assert_eq!(exclusion_keys(&conn), [key("a", 11, "tft")]);
         // The snapshot still holds row 13 until the poll swaps it, so a push tick
         // expands "a"'s subscription onto it, where no exclusion stands now.
         add_reminder_if_absent(&conn, &tft_reminder(13, "a")).unwrap();
-        replace_tft_tournament(&conn, "Y", &[11], &[], ms).unwrap();
+        apply_tft_test_poll(&mut conn, &rows, &[], (13, None), ms);
         assert_eq!(exclusion_keys(&conn), [key("a", 11, "tft")]);
         assert_eq!(reminder_keys(&conn), [key("b", 11, "tft")]);
     }
@@ -2800,13 +3666,26 @@ mod tests {
             &[],
         )
         .unwrap();
-        replace_tft_tournament(&conn, "X", &[2], &[2], ms).unwrap();
-        replace_tft_tournament(&conn, "Y", &[4, 6], &[4, 6], ms).unwrap();
+        apply_tft_test_poll(
+            &mut conn,
+            &[tft_row(2, "X", ms + h(11), false)],
+            &[(1, 2)],
+            (10, None),
+            ms,
+        );
+        let late = tft_row(6, "Y", ms + h(131), false);
+        apply_tft_test_poll(
+            &mut conn,
+            &[tft_row(4, "Y", ms + h(101), false), late.clone()],
+            &[(3, 4), (5, 6)],
+            (11, None),
+            ms,
+        );
         let all = [tft_move(1, 2), tft_move(3, 4), tft_move(5, 6)];
         assert_eq!(moves(&conn), all);
-        // Row 4 drops with no timed row near it and keeps its reminders for when
+        // Row 4 drops without a replacement and keeps its reminders for when
         // its id comes back, so a browser still starring row 3 must still reach it.
-        replace_tft_tournament(&conn, "Y", &[6], &[], ms).unwrap();
+        apply_tft_test_poll(&mut conn, &[late], &[], (11, None), ms);
         assert_eq!(moves(&conn), all);
         // A cutoff past row 2's start ages out the entry leading to it.
         upsert_and_prune(&mut conn, &[], ms, ms + h(50), &[]).unwrap();

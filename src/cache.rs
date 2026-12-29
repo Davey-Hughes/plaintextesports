@@ -27,6 +27,8 @@ use std::sync::{Mutex, PoisonError, RwLock};
 #[doc(hidden)]
 pub struct Snapshot {
     matches: Vec<NormalizedMatch>,
+    /// Last confirmed TFT starts used when operating without a readable store.
+    tft_starts: HashMap<i64, Timestamp>,
     fetched_at: Timestamp,
     stale: bool,
     using_fixture: bool,
@@ -35,6 +37,7 @@ pub struct Snapshot {
 static SNAPSHOT: Lazy<RwLock<Snapshot>> = Lazy::new(|| {
     RwLock::new(Snapshot {
         matches: Vec::new(),
+        tft_starts: HashMap::new(),
         fetched_at: Timestamp::now(),
         stale: true,
         using_fixture: false,
@@ -237,7 +240,13 @@ const COMPETETFT_FETCH_CONCURRENCY: usize = 4;
 /// `take()`n each cycle: when TFT has nothing new the feed is simply absent, and
 /// `apply_poll` no-ops on an absent feed — which is exactly the "keep the cached
 /// rows" behaviour the inline version got from skipping the push.
-static TFT_PENDING: Lazy<Mutex<Option<Vec<NormalizedMatch>>>> = Lazy::new(|| Mutex::new(None));
+static TFT_PENDING: Lazy<Mutex<Option<TftPoll>>> = Lazy::new(|| Mutex::new(None));
+
+#[derive(Default)]
+struct TftPoll {
+    rows: Vec<NormalizedMatch>,
+    tournaments: Vec<crate::tft::TournamentPoll>,
+}
 
 /// The WRC, WEC, or MotoGP championship standings (empty until first fetched), by
 /// series league name. Any other name yields empty tables.
@@ -1925,7 +1934,7 @@ async fn competetft_cycle(
     client: &reqwest::Client,
     now: Timestamp,
     ctft_cursor: &mut usize,
-) -> Vec<NormalizedMatch> {
+) -> TftPoll {
     let schedule = crate::competetft::fetch_schedule(client).await;
     let ids = competetft_discovery_ids(
         &schedule.tournaments,
@@ -1934,7 +1943,7 @@ async fn competetft_cycle(
         cfg.competetft_autodiscover,
     );
     if ids.is_empty() {
-        return Vec::new();
+        return TftPoll::default();
     }
     // 1) Ensure every discovered tournament has a cached overview. First poll after
     //    boot fetches all of them, so the whole TFT schedule appears at once; later
@@ -2047,11 +2056,24 @@ async fn competetft_cycle(
     // 3) Build the whole TFT schedule from the sessions derived above, so the feed is
     //    a complete per-tournament enumeration each cycle — which apply_poll's
     //    per-tournament reconciliation relies on.
-    ids.iter()
-        .filter_map(|id| derived.get(id))
-        .flatten()
-        .map(|s| crate::tft::session_to_match(s, now))
-        .collect()
+    let overviews = COMPETETFT_OVERVIEWS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut poll = TftPoll::default();
+    for id in &ids {
+        if let Some(sessions) = derived.get(id)
+            && let Some(tournament) =
+                crate::competetft::tournament_poll(&overviews[id], sessions, now)
+        {
+            poll.tournaments.push(tournament);
+            poll.rows.extend(
+                sessions
+                    .iter()
+                    .map(|s| crate::tft::session_to_match(s, now)),
+            );
+        }
+    }
+    poll
 }
 
 /// Poll CompeteTFT — the only TFT source, opt-in and gated — on its own task.
@@ -2079,7 +2101,7 @@ fn spawn_competetft_poller(cfg: &'static Config, client: reqwest::Client) {
         let mut ctft_cursor: usize = 0;
         loop {
             let now = Timestamp::now();
-            let rows = competetft_cycle(cfg, &client, now, &mut ctft_cursor).await;
+            let poll = competetft_cycle(cfg, &client, now, &mut ctft_cursor).await;
 
             let live = poll_interval(cfg.ocblacktop_live_poll).max(SignedDuration::from_secs(30));
             let near = poll_interval(cfg.ocblacktop_near_poll);
@@ -2091,15 +2113,15 @@ fn spawn_competetft_poller(cfg: &'static Config, client: reqwest::Client) {
             // when a cycle came back empty (a failed fetch), where the last-known
             // rows are the best guide left. Both fold over the guard/slice — no
             // rows copied just to be read once.
-            let iv = if rows.is_empty() {
+            let iv = if poll.rows.is_empty() {
                 let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
                 let tft = snap.matches.iter().filter(|m| m.sport == Sport::Tft);
                 series_cadence(tft, now, live, near, idle)
             } else {
-                series_cadence(rows.iter(), now, live, near, idle)
+                series_cadence(poll.rows.iter(), now, live, near, idle)
             };
-            if !rows.is_empty() {
-                *TFT_PENDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(rows);
+            if !poll.rows.is_empty() {
+                *TFT_PENDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(poll);
             }
 
             // Floor first, then convert: the conversion rejects a negative
@@ -2606,7 +2628,7 @@ pub fn spawn_poller() {
             };
             // The keyless feeds return a reqwest error; lift each to the shared
             // FetchResult (the annotation pins the error type so `into` is inferred).
-            let mut feeds: Vec<(Sport, FetchResult)> = vec![
+            let feeds: Vec<(Sport, FetchResult)> = vec![
                 (Sport::Cs2, cs_res),
                 (Sport::Lol, lol_res),
                 (Sport::Mlb, mlb_raw.map_err(Into::into)),
@@ -2624,17 +2646,15 @@ pub fn spawn_poller() {
             // CompeteTFT runs on its own task (see `spawn_competetft_poller`);
             // pick up whatever it has finished without ever waiting on it, so a
             // slow competetft.com can't hold up everyone else's snapshot.
-            if let Some(rows) = TFT_PENDING
+            let tft = TFT_PENDING
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
-                && !rows.is_empty()
-            {
-                feeds.push((Sport::Tft, Ok(rows)));
-            }
+                .unwrap_or_default();
 
             apply_poll(
                 feeds,
+                tft,
                 store.as_mut(),
                 cfg.archive_cutoff(now).as_millisecond(),
                 now,
@@ -3155,24 +3175,6 @@ fn retain_configured_tiers(matches: &mut Vec<NormalizedMatch>, cfg: &Config) {
     });
 }
 
-/// Each TFT tournament's ids in this poll as `(keep, new)`, `new` being those
-/// absent from `before`, the TFT ids held ahead of the poll. Only a new row
-/// can replace a dropped one (see `store::replace_tft_tournament`).
-fn tft_poll_ids<'a>(
-    fresh: &'a [NormalizedMatch],
-    before: &std::collections::HashSet<i64>,
-) -> HashMap<&'a str, (Vec<i64>, Vec<i64>)> {
-    let mut ids: HashMap<&str, (Vec<i64>, Vec<i64>)> = HashMap::new();
-    for m in fresh.iter().filter(|m| m.sport == Sport::Tft) {
-        let (keep, new) = ids.entry(m.series_name.as_str()).or_default();
-        keep.push(m.id);
-        if !before.contains(&m.id) {
-            new.push(m.id);
-        }
-    }
-    ids
-}
-
 /// Re-attach the broadcasts and the MLB series ref, which the DB does not hold,
 /// to `rows` just reloaded from it. Each comes from the poll in `fresh`, or
 /// from the `previous` snapshot where the poll has none: a failed feed, or a
@@ -3209,14 +3211,18 @@ fn restore_extras(
 #[allow(clippy::too_many_lines)]
 fn apply_poll(
     results: Vec<(Sport, FetchResult)>,
+    tft: TftPoll,
     store: Option<&mut rusqlite::Connection>,
     cutoff_ms: i64,
     cycle_start: Timestamp,
 ) {
     let now = Timestamp::now();
-    let mut fresh: Vec<NormalizedMatch> = Vec::new();
+    let TftPoll {
+        rows: mut fresh,
+        tournaments,
+    } = tft;
     let mut errored: Vec<Sport> = Vec::new();
-    let mut any_ok = false;
+    let mut any_ok = !fresh.is_empty();
 
     for (sport, res) in results {
         match res {
@@ -3256,51 +3262,17 @@ fn apply_poll(
                     .collect()
             };
             let wrc_keep = reconcile_wrc(&mut fresh, &prev_wrc_stages);
-            // TFT is reconciled per tournament (below) now that CompeteTFT is
-            // authoritative: each poll's feed is one tournament's complete session
-            // set, so a superseded row (e.g. a tier-3 range row replaced by tier-1/2
-            // per-day rows once dates arrive) is dropped rather than lingering to the
-            // age cutoff. Skipped for a tournament that brought back nothing this poll.
-            match crate::store::upsert_and_prune(
+            // TFT also replaces each tournament's complete session set, with
+            // identity and reminder reconciliation in the same transaction.
+            if let Err(e) = crate::store::upsert_poll(
                 conn,
                 &fresh,
                 now.as_millisecond(),
                 cutoff_ms,
                 &[("WRC", wrc_keep)],
+                &tournaments,
             ) {
-                Ok(()) => {
-                    // Reconcile TFT per tournament, but ONLY once the upsert has
-                    // committed — else the keep-ids aren't in the DB yet and the
-                    // DELETE would wipe the tournament. Unconditional otherwise:
-                    // CompeteTFT is the sole TFT source, and each cycle derives
-                    // every discovered tournament's whole current row set
-                    // (`competetft_cycle`), so a row the cycle no longer derives is
-                    // dropped. That includes a day the broadcast feed has not
-                    // listed yet: once listed, it comes back under the same id when
-                    // its label matches the one it had (`derive_sessions`).
-                    // The snapshot is swapped only below, so it still holds the
-                    // TFT rows from before this poll.
-                    let before: std::collections::HashSet<i64> = {
-                        let snap = SNAPSHOT.read().unwrap_or_else(PoisonError::into_inner);
-                        snap.matches
-                            .iter()
-                            .filter(|m| m.sport == Sport::Tft)
-                            .map(|m| m.id)
-                            .collect()
-                    };
-                    for (tournament, (keep, new)) in &tft_poll_ids(&fresh, &before) {
-                        if let Err(e) = crate::store::replace_tft_tournament(
-                            conn,
-                            tournament,
-                            keep,
-                            new,
-                            now.as_millisecond(),
-                        ) {
-                            leptos::logging::log!("tft reconcile failed for {tournament}: {e}");
-                        }
-                    }
-                }
-                Err(e) => leptos::logging::log!("cache db write failed: {e}"),
+                leptos::logging::log!("cache db write failed: {e}");
             }
         }
         match crate::store::load_all(conn) {
@@ -3327,6 +3299,7 @@ fn apply_poll(
                 );
                 let n = all.len();
                 snap.matches = all;
+                snap.tft_starts.clear();
                 snap.using_fixture = false;
                 snap.stale = any_err;
                 if any_ok {
@@ -3361,15 +3334,43 @@ fn apply_poll(
 }
 
 /// Memory-only update path (no DB): replace successful games' matches and keep
-/// the previous snapshot's matches for any sport that failed this round.
-/// Merge freshly fetched matches with the previous set, keeping the previous
-/// matches for any sport that failed this round. Sorted by start time.
+/// the previous snapshot's matches for failed feeds and absent TFT tournaments.
 fn merge_matches(
     prev: &[NormalizedMatch],
     mut fresh: Vec<NormalizedMatch>,
     errored: &[Sport],
     cutoff_ms: i64,
+    now: Timestamp,
+    tft_starts: &mut HashMap<i64, Timestamp>,
 ) -> Vec<NormalizedMatch> {
+    // TFT's independent poller can leave it absent even in a successful cycle.
+    // Only a tournament with new rows supplies a replacement session set.
+    tft_starts.extend(
+        prev.iter()
+            .filter(|m| m.sport == Sport::Tft && crate::tft::is_stage_id(m.id) && !m.date_only)
+            .map(|m| (m.id, m.begin_at)),
+    );
+    let mut tft_urls = std::collections::HashSet::new();
+    for m in fresh.iter_mut().filter(|m| m.sport == Sport::Tft) {
+        tft_urls.insert(m.league_url.clone());
+        if crate::tft::is_stage_id(m.id) {
+            if !m.date_only {
+                tft_starts.insert(m.id, m.begin_at);
+            } else if let Some(&start) = tft_starts.get(&m.id)
+                && start.as_millisecond() >= cutoff_ms
+            {
+                m.begin_at = start;
+                m.date_only = false;
+                m.status = crate::tft::status_at(start, now);
+            }
+        }
+    }
+    tft_starts.retain(|_, start| start.as_millisecond() >= cutoff_ms);
+    fresh.extend(
+        prev.iter()
+            .filter(|m| m.sport == Sport::Tft && !tft_urls.contains(&m.league_url))
+            .cloned(),
+    );
     // A sport can be errored more than once (one entry per league), and a
     // sibling league of the same sport may have fetched: keep a previous row only
     // if fresh doesn't already hold it, and never twice.
@@ -3398,7 +3399,12 @@ fn merge_in_memory(
     cycle_start: Timestamp,
 ) {
     let mut snap = SNAPSHOT.write().unwrap_or_else(PoisonError::into_inner);
-    let mut merged = merge_matches(&snap.matches, matches, errored, cutoff_ms);
+    let Snapshot {
+        matches: previous,
+        tft_starts,
+        ..
+    } = &mut *snap;
+    let mut merged = merge_matches(previous, matches, errored, cutoff_ms, now, tft_starts);
     // As in `apply_poll`: the live fast lane's updates since this cycle began
     // are newer than the fetch being merged.
     crate::live::apply_live(
@@ -5322,7 +5328,7 @@ pub(crate) fn replace_plan_from_snapshot(
 /// Ignore a notify-time shift smaller than this (a minute) — start times can
 /// jitter by seconds between polls, and rewriting a row for that is pointless
 /// churn.
-const RESCHEDULE_EPSILON_MS: i64 = 60_000;
+pub(crate) const RESCHEDULE_EPSILON_MS: i64 = 60_000;
 
 /// The single "starting sooner than scheduled" push to send now for a match that
 /// jumped earlier past one or more unfired lead windows, plus the now-passed
@@ -5376,7 +5382,7 @@ fn reschedule_to(r: &crate::store::Reminder, seed: &ReminderSeed) -> crate::stor
 ///   to fire on their corrected schedule;
 /// - otherwise rewrite a timer in place if its notify time moved by at least
 ///   [`RESCHEDULE_EPSILON_MS`], its URL changed, or its TFT start changed between
-///   TBA and confirmed.
+///   TBA and confirmed or its stage title changed.
 #[must_use]
 pub fn reschedule_plan(
     reminders: &[crate::store::Reminder],
@@ -5475,10 +5481,9 @@ pub fn reschedule_plan(
                 // A start can be confirmed at the same noon UTC used as the
                 // date-only anchor. Compare TBA status so timed jitter still
                 // doesn't rewrite the row just because its clock label changed.
-                let tft_wording_changed =
-                    m.sport == Sport::Tft && (r.body == TFT_START_TIME_TBA) != m.date_only;
-                // A different link means `replace_tft_tournament` moved the
-                // reminder to another row, which can start at the same time.
+                let tft_wording_changed = m.sport == Sport::Tft
+                    && ((r.body == TFT_START_TIME_TBA) != m.date_only || r.title != seed.title);
+                // A moved reminder can have a new link at the same start time.
                 if (r.notify_at_ms - seed.notify_at_ms).abs() >= RESCHEDULE_EPSILON_MS
                     || r.url != seed.url
                     || tft_wording_changed
@@ -7242,6 +7247,7 @@ fn demo_matches(now: Timestamp) -> Vec<NormalizedMatch> {
 pub fn snapshot_from(matches: Vec<NormalizedMatch>, now: Timestamp) -> Snapshot {
     Snapshot {
         matches,
+        tft_starts: HashMap::new(),
         fetched_at: now,
         stale: false,
         using_fixture: false,
@@ -8305,6 +8311,7 @@ mod tests {
         let now = "2026-06-20T00:00:00Z".parse::<Timestamp>().unwrap();
         let snap = Snapshot {
             matches,
+            tft_starts: HashMap::new(),
             fetched_at: now,
             stale: false,
             using_fixture: false,
@@ -8442,6 +8449,7 @@ mod tests {
         let now = "2026-07-10T00:00:00Z".parse::<Timestamp>().unwrap();
         let snap = Snapshot {
             matches,
+            tft_starts: HashMap::new(),
             fetched_at: now,
             stale: false,
             using_fixture: false,
@@ -8679,26 +8687,6 @@ mod tests {
             live_detail: String::new(),
             date_only: false,
         }
-    }
-
-    #[test]
-    fn tft_poll_ids_marks_only_ids_missing_from_the_snapshot_as_new() {
-        let now = Timestamp::now();
-        let tft = |id: i64, tournament: &str| {
-            let mut m = at(now, MatchStatus::Upcoming);
-            m.id = id;
-            m.sport = Sport::Tft;
-            m.series_name = tournament.into();
-            m
-        };
-        let mut lol = at(now, MatchStatus::Upcoming);
-        lol.id = 4;
-        let fresh = [tft(1, "X"), tft(2, "X"), tft(3, "Y"), lol];
-        let before = std::collections::HashSet::from([1]);
-        let ids = tft_poll_ids(&fresh, &before);
-        assert_eq!(ids.len(), 2);
-        assert_eq!(ids["X"], (vec![1, 2], vec![2]));
-        assert_eq!(ids["Y"], (vec![3], vec![3]));
     }
 
     #[test]
@@ -9420,6 +9408,7 @@ mod tests {
                 tft_session(1, "Oct 23 – Nov 1", "Regional Finals EMEA 2026", at),
                 tft_session(2, "Oct 23 – Nov 2", "Regional Finals APAC 2026", at),
             ],
+            tft_starts: HashMap::new(),
             fetched_at: Timestamp::now(),
             stale: false,
             using_fixture: false,
@@ -9471,7 +9460,7 @@ mod tests {
         let mixed = shuffled(fetched.clone(), 0x5EED_2026_1023);
         let cutoff = (t - SignedDuration::from_hours(30 * 24)).as_millisecond();
         for fresh in [fetched, reversed, mixed] {
-            let merged = merge_matches(&[], fresh, &[], cutoff);
+            let merged = merge_matches(&[], fresh, &[], cutoff, t, &mut HashMap::new());
             let ids: Vec<i64> = merged.iter().map(|m| m.id).collect();
             // Start, then sport (CS2 before LoL), then league, then id.
             assert_eq!(ids, [7, 9, 4, 5, 1]);
@@ -9661,10 +9650,86 @@ mod tests {
         let prev = vec![mk(1, Sport::Cs2, 1), mk(2, Sport::Lol, 2)];
         let fresh = vec![mk(3, Sport::Cs2, 3)]; // cs2 refetched; lol failed this round
         let old_cutoff = (now - SignedDuration::from_hours(365 * 24)).as_millisecond();
-        let merged = merge_matches(&prev, fresh, &[Sport::Lol], old_cutoff);
+        let merged = merge_matches(
+            &prev,
+            fresh,
+            &[Sport::Lol],
+            old_cutoff,
+            now,
+            &mut HashMap::new(),
+        );
         // Old cs2 (id 1) replaced by fresh (id 3); lol (id 2) retained; sorted.
         assert_eq!(merged.iter().map(|m| m.id).collect::<Vec<_>>(), vec![2, 3]);
         assert!(!merged.iter().any(|m| m.id == 1));
+    }
+
+    #[test]
+    fn stable_tft_time_loss_in_memory_keeps_the_same_stages_confirmed_start() {
+        let now = "2026-12-17T00:00:00Z".parse().unwrap();
+        let row = |stage, url: &str, start: &str, date_only| {
+            let mut m = at(start.parse().unwrap(), MatchStatus::Upcoming);
+            m.id = crate::tft::session_id(url, Some(stage));
+            m.sport = Sport::Tft;
+            m.league_url = Some(url.into());
+            m.date_only = date_only;
+            m
+        };
+        let confirmed = row("11", "/cup", "2026-12-18T21:00:00Z", false);
+        let other = row("21", "/another-cup", "2026-12-20T21:00:00Z", false);
+        let prev = [
+            confirmed.clone(),
+            row("12", "/cup", "2026-12-19T21:00:00Z", false),
+            other.clone(),
+        ];
+        let absent = merge_matches(&prev, Vec::new(), &[], 0, now, &mut HashMap::new());
+        assert_eq!(absent.len(), 3);
+        let fallback = merge_matches(
+            &prev,
+            vec![row("11", "/cup", "2026-12-18T12:00:00Z", true)],
+            &[],
+            0,
+            now,
+            &mut HashMap::new(),
+        );
+        assert_eq!(
+            fallback.iter().map(|m| m.id).collect::<Vec<_>>(),
+            [confirmed.id, other.id]
+        );
+        assert_eq!(fallback[0].begin_at, confirmed.begin_at);
+        assert!(!fallback[0].date_only);
+    }
+
+    #[test]
+    fn stable_tft_review_memory_recovers_time_after_a_partial_poll() {
+        let now = "2026-12-17T00:00:00Z".parse().unwrap();
+        let row = |stage, start: &str, date_only| {
+            let mut m = at(start.parse().unwrap(), MatchStatus::Upcoming);
+            m.id = crate::tft::session_id("123", Some(stage));
+            m.sport = Sport::Tft;
+            m.league_url = Some("https://competetft.com/en-US/tournament/123/overview".into());
+            m.date_only = date_only;
+            m
+        };
+        let a = row("101", "2026-12-18T21:00:00Z", false);
+        let b = row("102", "2026-12-19T21:00:00Z", false);
+        let mut history = HashMap::new();
+        let first = merge_matches(&[], vec![a.clone(), b.clone()], &[], 0, now, &mut history);
+        let partial = merge_matches(&first, vec![b.clone()], &[], 0, now, &mut history);
+        assert_eq!(partial.iter().map(|m| m.id).collect::<Vec<_>>(), [b.id]);
+        let current = merge_matches(
+            &partial,
+            vec![
+                row("101", "2026-12-18T12:00:00Z", true),
+                row("102", "2026-12-19T12:00:00Z", true),
+            ],
+            &[],
+            0,
+            now,
+            &mut history,
+        );
+        let restored = current.iter().find(|m| m.id == a.id).unwrap();
+        assert_eq!(restored.begin_at, a.begin_at);
+        assert!(!restored.date_only);
     }
 
     #[test]
@@ -9686,7 +9751,14 @@ mod tests {
             mk(3, 3, MatchStatus::Upcoming),
         ];
         let old_cutoff = (now - SignedDuration::from_hours(365 * 24)).as_millisecond();
-        let merged = merge_matches(&prev, fresh, &[Sport::Nhl, Sport::Nhl], old_cutoff);
+        let merged = merge_matches(
+            &prev,
+            fresh,
+            &[Sport::Nhl, Sport::Nhl],
+            old_cutoff,
+            now,
+            &mut HashMap::new(),
+        );
         assert_eq!(
             merged.iter().map(|m| m.id).collect::<Vec<_>>(),
             vec![1, 2, 3]
@@ -10202,7 +10274,7 @@ mod tests {
         let prev = vec![];
         let fresh = vec![mk(1, -240), mk(2, -2)]; // 10 days ago, 2 hours ago
         let cutoff = (now - SignedDuration::from_hours(7 * 24)).as_millisecond();
-        let merged = merge_matches(&prev, fresh, &[], cutoff);
+        let merged = merge_matches(&prev, fresh, &[], cutoff, now, &mut HashMap::new());
         assert_eq!(merged.iter().map(|m| m.id).collect::<Vec<_>>(), vec![2]);
     }
 
@@ -10819,19 +10891,50 @@ mod tests {
     }
 
     #[test]
+    fn stable_tft_renamed_stage_rewrites_the_pending_title_at_the_same_start() {
+        let begin = NOW_MS + HOUR_MS;
+        let mut stage = match_at(begin, MatchStatus::Upcoming);
+        stage.sport = Sport::Tft;
+        stage.league = "TFT".into();
+        stage.team_a.label = "Day 1".into();
+        stage.team_b.label.clear();
+        let pending = reminder_seed(&stage, 15 * MIN_MS, &TimeZone::UTC, true).into_reminder(
+            crate::types::PushSub {
+                endpoint: "https://push/e".into(),
+                p256dh: "p".into(),
+                auth: "a".into(),
+            },
+        );
+        assert_eq!(pending.title, "Day 1");
+        stage.team_a.label = "Opening Round".into();
+
+        let plan = reschedule_plan(std::slice::from_ref(&pending), &[stage], NOW_MS);
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].title, "Opening Round");
+        assert_eq!(plan.updates[0].notify_at_ms, pending.notify_at_ms);
+        assert_eq!(plan.updates[0].url, pending.url);
+        assert!(plan.alerts.is_empty());
+    }
+
+    #[test]
     fn reschedule_sub_epsilon_jitter_produces_no_update() {
         let begin = NOW_MS + 30 * MIN_MS;
-        for (sport, league, old_body) in [
-            (Sport::Cs2, "X", "X · 22:42 UTC"),
-            (Sport::Tft, "TFT", "TFT · 22:42 UTC"),
+        for (sport, league, title, old_body) in [
+            (Sport::Cs2, "X", "A vs B", "X · 22:42 UTC"),
+            (Sport::Tft, "TFT", "Day 1", "TFT · 22:42 UTC"),
         ] {
             let mut m = match_at(begin, MatchStatus::Upcoming);
             m.sport = sport;
             m.league = league.into();
+            if sport == Sport::Tft {
+                m.team_a.label = "Day 1".into();
+                m.team_b.label.clear();
+            }
             // 30s of jitter crossed a display minute without changing TBA status.
             let r = crate::store::Reminder {
                 sport: sport.slug().into(),
                 league: league.into(),
+                title: title.into(),
                 body: old_body.into(),
                 url: crate::types::match_path(sport, m.id),
                 tz: "UTC".into(),

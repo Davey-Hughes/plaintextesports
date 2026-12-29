@@ -902,6 +902,13 @@ mod reminder_tests {
         m
     }
 
+    fn tft_reminder_fixture(date_only: bool) -> (rusqlite::Connection, NormalizedMatch) {
+        let m = tft_match(date_only);
+        let mut conn = store::open(":memory:").unwrap();
+        store::upsert_and_prune(&mut conn, std::slice::from_ref(&m), 0, 0, &[]).unwrap();
+        (conn, m)
+    }
+
     fn star_request() -> ReminderReq {
         ReminderReq {
             sub: PushSub {
@@ -934,8 +941,7 @@ mod reminder_tests {
 
     #[test]
     fn date_only_tft_opt_in_restores_subscription_before_next_tick() {
-        let conn = store::open(":memory:").unwrap();
-        let m = tft_match(true);
+        let (conn, m) = tft_reminder_fixture(true);
         let request = star_request();
         let saved = Subscription {
             lead_list: vec![0, 3_000, 10_000],
@@ -1003,8 +1009,7 @@ mod reminder_tests {
 
     #[test]
     fn date_only_tft_retry_keeps_covered_reminder_across_cutoff() {
-        let conn = store::open(":memory:").unwrap();
-        let m = tft_match(true);
+        let (conn, m) = tft_reminder_fixture(true);
         let saved = Subscription {
             lead_list: vec![60_000, 120_000],
             ..subscription()
@@ -1029,8 +1034,7 @@ mod reminder_tests {
 
     #[test]
     fn date_only_tft_sportless_requests_use_resolved_match_key() {
-        let conn = store::open(":memory:").unwrap();
-        let m = tft_match(true);
+        let (conn, m) = tft_reminder_fixture(true);
         let saved = Subscription {
             lead_list: vec![60_000],
             ..subscription()
@@ -1057,8 +1061,7 @@ mod reminder_tests {
 
     #[test]
     fn confirmed_tft_opt_in_only_replaces_explicit_match_timers() {
-        let conn = store::open(":memory:").unwrap();
-        let m = tft_match(false);
+        let (conn, m) = tft_reminder_fixture(false);
         store::add_subscription(&conn, &subscription()).unwrap();
         store::exclude_match(&conn, ENDPOINT, MATCH_ID, "tft").unwrap();
 
