@@ -3,6 +3,7 @@
 //! use. Split out of the page components in `super` (which render these via the
 //! `pub(crate)` entry points `StandingsTable`, `SwissBracket`, `Bracket`).
 
+use super::eager::IntoEagerAny;
 use super::prelude::*;
 use crate::types::{BracketMatch, BracketRound, Sport, StandingRow, SwissMatch, SwissRound};
 use leptos::prelude::*;
@@ -591,7 +592,7 @@ pub(crate) fn StandingsTable(
             </table>
         </section>
     }
-    .into_any()
+    .into_eager_any()
 }
 
 /// Render data for one bracket series (parallel to its [`BkCell`] in the grid).
@@ -1071,7 +1072,7 @@ pub(crate) fn SwissBracket(
             </div>
         </section>
     }
-    .into_any()
+    .into_eager_any()
 }
 
 /// Vertical em budget above slot 0, in the order it stacks: section banner,
@@ -1471,7 +1472,7 @@ pub(crate) fn Bracket(
                 {header}
                 {ms}
             }
-            .into_any()
+            .into_eager_any()
         })
         .collect::<Vec<AnyView>>();
 
@@ -1550,7 +1551,7 @@ pub(crate) fn Bracket(
             </div>
         </div>
     }
-    .into_any();
+    .into_eager_any();
 
     // The "Bracket" title cascades the whole bracket: each click advances the
     // earliest revealable round (names → scores), unlocking the next round's
@@ -1573,5 +1574,5 @@ pub(crate) fn Bracket(
             {body}
         </section>
     }
-    .into_any()
+    .into_eager_any()
 }

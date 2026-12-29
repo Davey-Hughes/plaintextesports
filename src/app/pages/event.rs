@@ -16,6 +16,61 @@ pub(crate) struct EventParams {
     league: String,
 }
 
+fn jump_nav(
+    items: Vec<(String, String)>,
+    standings: Option<&'static str>,
+) -> Option<impl IntoView> {
+    if items.is_empty() && standings.is_none() {
+        return None;
+    }
+    let links = items
+        .into_iter()
+        .map(|(anchor, label)| view! { <a href=format!("#{anchor}")>{label}</a> })
+        .collect_view();
+    Some(view! {
+        <nav class="event-nav">
+            <span class="event-nav-label">"jump to"</span>
+            <a href="#sched">"schedule"</a>
+            {links}
+            {standings.map(|href| view! { <a href=href>"standings"</a> })}
+        </nav>
+    })
+}
+
+#[cfg(all(test, feature = "ssr"))]
+#[test]
+fn jump_nav_orders_links_and_omits_empty_navigation() {
+    assert!(jump_nav(Vec::new(), None).is_none());
+    let items = vec![
+        ("stage-42".into(), "Main Stage".into()),
+        ("f1sec-practice-1".into(), "practice 1".into()),
+        (
+            "motorsec-overall-classification".into(),
+            "overall classification".into(),
+        ),
+    ];
+    let html = jump_nav(items.clone(), Some("#motorsec-standings"))
+        .unwrap()
+        .to_html();
+    let mut remaining = html.as_str();
+    for link in [
+        r##"href="#sched">schedule</a>"##,
+        r##"href="#stage-42">Main Stage</a>"##,
+        r##"href="#f1sec-practice-1">practice 1</a>"##,
+        r##"href="#motorsec-overall-classification">overall classification</a>"##,
+        r##"href="#motorsec-standings">standings</a>"##,
+    ] {
+        remaining = remaining.split_once(link).unwrap().1;
+    }
+    assert!(
+        !jump_nav(items, None)
+            .unwrap()
+            .to_html()
+            .contains("standings")
+    );
+    assert!(jump_nav(Vec::new(), Some("#f1sec-standings")).is_some());
+}
+
 /// An event's stages rendered as labelled sections — each a Swiss/group stage
 /// (with a bracket/list toggle) and/or a playoff bracket. One toggle drives
 /// every Swiss stage. Shared by the event page and the front-page single-event
@@ -263,11 +318,11 @@ pub(crate) fn EventPage() -> impl IntoView {
     let earlier = use_context::<EarlierDays>().expect("earlier context").0;
     let later = use_context::<LaterDays>().expect("later context").0;
     let sport_mode = use_context::<SportMode>().expect("sport mode context").0;
-    let schedule = Resource::new(
+    let schedule = json_resource(
         move || (sport_slug(), league(), tz.get(), hour24.get()),
         |(sp, lg, z, h)| async move { get_event_schedule(sp, lg, z, h).await },
     );
-    let stages = Resource::new(
+    let stages = json_resource(
         move || (sport_slug(), league()),
         |(sp, lg)| async move {
             if lg.is_empty() {
@@ -279,7 +334,7 @@ pub(crate) fn EventPage() -> impl IntoView {
     );
     // An F1 GP event page shows each finished session's full finishing order,
     // fetched on demand once the schedule reveals which (season, round) it is.
-    let f1_results = Resource::new(
+    let f1_results = json_resource(
         move || {
             // `.with()` throughout this block, not `.get()`: these source closures
             // re-run on every schedule change (each autorefresh), and `.get()` deep-
@@ -299,7 +354,7 @@ pub(crate) fn EventPage() -> impl IntoView {
     );
     // The championship standings as of this GP's round (same source key as the
     // results), shown below them on an F1 event page.
-    let f1_standings = Resource::new(
+    let f1_standings = json_resource(
         move || {
             schedule.with(|r| {
                 let Some(Ok(s)) = r else { return None };
@@ -315,7 +370,7 @@ pub(crate) fn EventPage() -> impl IntoView {
     );
     // WRC/WEC/MotoGP event pages show the series' current championship standings
     // (from the ocblacktop poller cache); empty for F1 / non-motorsport events.
-    let motor_standings = Resource::new(
+    let motor_standings = json_resource(
         move || {
             schedule.with(|r| {
                 let Some(Ok(s)) = r else {
@@ -335,7 +390,7 @@ pub(crate) fn EventPage() -> impl IntoView {
     // WRC/WEC/MotoGP: each finished session's results (and the WRC overall),
     // shown inline like an F1 GP's. Keyed on the edition name, and only fetched
     // for an actual motorsport series (empty edition string → F1 / non-motor).
-    let motor_results = Resource::new(
+    let motor_results = json_resource(
         move || {
             schedule.with(|r| {
                 let Some(Ok(s)) = r else {
@@ -361,7 +416,7 @@ pub(crate) fn EventPage() -> impl IntoView {
     // the most recent — enriched with live Twitch/YouTube status, like the match
     // page. Keyed off the schedule so it fires once the sport is known; the source
     // is empty (→ no fetch) for non-esports events.
-    let streams = Resource::new(
+    let streams = json_resource(
         move || {
             schedule.with(|r| {
                 let Some(Ok(s)) = r else {
@@ -538,20 +593,7 @@ pub(crate) fn EventPage() -> impl IntoView {
                             .filter(|e| !e.stage.is_empty())
                             .map(|e| (format!("stage-{}", e.tournament_id), e.stage.clone()))
                             .collect();
-                        let nav = (!nav_items.is_empty()).then(|| {
-                            view! {
-                                <nav class="event-nav">
-                                    <span class="event-nav-label">"jump to"</span>
-                                    <a href="#sched">"schedule"</a>
-                                    {nav_items
-                                        .into_iter()
-                                        .map(|(anchor, name)| {
-                                            view! { <a href=format!("#{anchor}")>{name}</a> }
-                                        })
-                                        .collect_view()}
-                                </nav>
-                            }
-                        });
+                        let nav = jump_nav(nav_items, None);
                         // Traditional sports (MLB) cap their forward horizon like
                         // the homepage: window the days to [today - earlier,
                         // today + later-extended] and show the earlier/later
@@ -648,34 +690,16 @@ pub(crate) fn EventPage() -> impl IntoView {
                         // results as they load. Empty for non-F1 events.
                         let f1_nav = move || {
                             f1_sr?;
-                            let sessions: Vec<String> = f1_results
+                            let links = f1_results
                                 .get()
                                 .unwrap_or_default()
                                 .into_iter()
-                                .map(|r| r.session)
+                                .map(|r| (f1_anchor(&r.session), r.session.to_lowercase()))
                                 .collect();
                             let has_standings = f1_standings
                                 .get()
                                 .is_some_and(|s| !s.drivers.is_empty() || !s.constructors.is_empty());
-                            if sessions.is_empty() && !has_standings {
-                                return None;
-                            }
-                            let links = sessions
-                                .into_iter()
-                                .map(|s| {
-                                    let anchor = f1_anchor(&s);
-                                    view! { <a href=format!("#{anchor}")>{s.to_lowercase()}</a> }
-                                })
-                                .collect_view();
-                            Some(view! {
-                                <nav class="event-nav">
-                                    <span class="event-nav-label">"jump to"</span>
-                                    <a href="#sched">"schedule"</a>
-                                    {links}
-                                    {has_standings
-                                        .then(|| view! { <a href="#f1sec-standings">"standings"</a> })}
-                                </nav>
-                            })
+                            jump_nav(links, has_standings.then_some("#f1sec-standings"))
                         };
                         // WRC/WEC/MotoGP event pages get a jump-to nav (schedule +
                         // each result section + standings), built as results load.
@@ -686,34 +710,16 @@ pub(crate) fn EventPage() -> impl IntoView {
                                 if motor_league.is_empty() {
                                     return None;
                                 }
-                                let titles: Vec<String> = motor_results
+                                let links = motor_results
                                     .get()
                                     .unwrap_or_default()
                                     .into_iter()
-                                    .map(|r| r.title)
+                                    .map(|r| (motor_anchor(&r.title), r.title.to_lowercase()))
                                     .collect();
                                 let has_standings = motor_standings
                                     .get()
                                     .is_some_and(|s| !s.tables.is_empty());
-                                if titles.is_empty() && !has_standings {
-                                    return None;
-                                }
-                                let links = titles
-                                    .into_iter()
-                                    .map(|t| {
-                                        let anchor = motor_anchor(&t);
-                                        view! { <a href=format!("#{anchor}")>{t.to_lowercase()}</a> }
-                                    })
-                                    .collect_view();
-                                Some(view! {
-                                    <nav class="event-nav">
-                                        <span class="event-nav-label">"jump to"</span>
-                                        <a href="#sched">"schedule"</a>
-                                        {links}
-                                        {has_standings
-                                            .then(|| view! { <a href="#motorsec-standings">"standings"</a> })}
-                                    </nav>
-                                })
+                                jump_nav(links, has_standings.then_some("#motorsec-standings"))
                             }
                         };
                         view! {
@@ -836,7 +842,7 @@ pub(crate) fn EventPage() -> impl IntoView {
                                 }) />
                             </article>
                         }
-                            .into_any()
+                            .into_eager_any()
                     }
                     _ => {
                         view! {

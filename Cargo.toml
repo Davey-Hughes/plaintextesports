@@ -49,9 +49,8 @@ web-sys = { version = "0.3", features = [
   "HtmlTextAreaElement",
 ], optional = true }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", optional = true }
-# Used on both server + client (wasm) to encode the notifications export string
-# (serde_json / base64ct are ssr-only, so they can't serve the hydrate build).
+serde_json = "1.0"
+# Used on both server + client (wasm) to encode the notifications export string.
 base64 = "0.23"
 # DEFLATE (pure-Rust miniz_oxide backend) to compact the export string. Used on
 # the client too, so keep it non-optional and off the C backend.
@@ -106,7 +105,6 @@ ssr = [
   "dep:dotenvy",
   "dep:once_cell",
   "dep:reqwest",
-  "dep:serde_json",
   "dep:jiff",
   "dep:rusqlite",
   "dep:web-push-native",
@@ -151,7 +149,6 @@ any_spawner = { version = "0.3.0", features = ["tokio"] }
 getrandom = "0.4"
 criterion = "0.8"
 dhat = "0.3"
-serde_json = "1.0"
 
 # Hot-path microbenchmarks. Run: `cargo bench --features ssr`.
 # `tiering::is_tier_one` is the per-match filter the poller runs thousands of

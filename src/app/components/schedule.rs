@@ -1,5 +1,6 @@
 //! The schedule view: filter tabs/chips, the day/league sections, the up-next
 //! bar, and the match-row rendering + progressive-reveal machinery.
+use crate::app::eager::IntoEagerAny;
 use crate::app::prelude::*;
 use leptos::prelude::*;
 use leptos_router::components::A;
@@ -117,46 +118,6 @@ pub(crate) fn FilterUrlSync() -> impl IntoView {
                 },
             );
         });
-    }
-}
-
-/// Standings + bracket shown beneath the schedule when exactly one event is
-/// selected (ambiguous for multiple, so only a single selection shows it).
-#[component]
-pub(crate) fn EventSection(leagues: RwSignal<HashSet<String>>) -> impl IntoView {
-    // Only when exactly one event is selected; then show all of its stages
-    // (every Swiss/group standings + playoff bracket), like the event page.
-    let stages = Resource::new(
-        move || {
-            leagues.with(|s| {
-                if s.len() == 1 {
-                    s.iter().next().cloned().unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            })
-        },
-        |lg| async move {
-            if lg.is_empty() {
-                Ok(Vec::new())
-            } else {
-                get_event_stages_by_league(lg).await
-            }
-        },
-    );
-    view! {
-        // Transition, not Suspense: `stages` re-keys when the single-event filter
-        // changes, so keep the current standings/bracket on screen while the next
-        // event's load instead of flashing the panel out and back in.
-        <Transition>
-            {move || {
-                stages
-                    .get()
-                    .and_then(Result::ok)
-                    .filter(|v| !v.is_empty())
-                    .map(|v| view! { <EventStages stages=v /> })
-            }}
-        </Transition>
     }
 }
 
@@ -459,7 +420,7 @@ fn editions_signature(e: &HashSet<(Sport, String, String)>) -> u64 {
 struct PageSchedule(Memo<HashMap<(Sport, i64), (RowScore, String)>>);
 
 impl PageSchedule {
-    fn new(resource: Resource<Result<ScheduleView, ServerFnError>>) -> Self {
+    fn new(resource: JsonResource<Result<ScheduleView, ServerFnError>>) -> Self {
         // Index the row data once per refresh without cloning the schedule.
         Self(Memo::new(move |_| {
             resource
@@ -824,7 +785,7 @@ fn prepare_days(
 // markup somewhere else rather than simplifying it.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn ScheduleSection(
-    resource: Resource<Result<ScheduleView, ServerFnError>>,
+    resource: JsonResource<Result<ScheduleView, ServerFnError>>,
     games: RwSignal<HashSet<String>>,
     leagues: RwSignal<HashSet<String>>,
     show_nav: bool,
@@ -973,7 +934,7 @@ pub(crate) fn ScheduleSection(
             String::new()
         }
     });
-    let motor_home_standings = Resource::new(
+    let motor_home_standings = json_resource(
         move || motor_home_league.get(),
         |lg| async move {
             if lg.is_empty() {
@@ -986,7 +947,7 @@ pub(crate) fn ScheduleSection(
     // Round 0 has no standings, so `fetch_standings` falls back to the latest
     // completed round — i.e. the current championship picture. `f1_home_season`
     // is set by the effect above.
-    let f1_home_standings = Resource::new(
+    let f1_home_standings = json_resource(
         move || f1_home_season.get(),
         |season| async move {
             match season {
@@ -1041,7 +1002,7 @@ pub(crate) fn ScheduleSection(
                                     {link(s.next_date.as_deref(), "next ›")}
                                 </nav>
                             }
-                            .into_any()
+                            .into_eager_any()
                         });
                         let mut notes: Vec<&str> = Vec::new();
                         if s.demo_forced {
@@ -1056,7 +1017,7 @@ pub(crate) fn ScheduleSection(
                         view! {
                             {if show_chips {
                                 view! { <LeagueChips leagues=chip_list selected=leagues /> }
-                                    .into_any()
+                                    .into_eager_any()
                             } else if !games_set.is_empty() {
                                 // A game filter is active but matched no competition
                                 // — keep a blank chip row (its reserved min-height)
@@ -1131,19 +1092,21 @@ pub(crate) fn ScheduleSection(
                                 })}
                             {show_earlier.then(|| view! { <LaterControl /> })}
                         }
-                            .into_any()
+                            .into_eager_any()
                     }
                     _ => ().into_any(),
                 }
             }}
         </Transition>
         // When exactly one esports event is selected, show its standings/bracket.
-        {move || (!traditional.get()).then(|| view! { <EventSection leagues=leagues /> })}
+        {move || (!traditional.get()).then(|| view! {
+            <LeagueStandings league=StandingsLeague::Event(leagues) />
+        })}
         // A single TFT event in view shows its lobby standings + final placements,
         // the same pair the event page renders (empty when zero/multiple shown).
         <TftEventResults event=Signal::derive(move || single_tft_event.get()) />
         // Likewise, a single traditional league shows its division/group tables.
-        <TraditionalStandings league=trad_standings_league />
+        <LeagueStandings league=StandingsLeague::Traditional(trad_standings_league) />
         // F1 has no league table — when narrowed to it, show the current
         // drivers' + constructors' championship standings instead. Transition
         // (not Suspense) so re-keying on the season signal keeps the table up
@@ -1855,7 +1818,7 @@ pub(crate) fn render_day(
             }}
         </h2>
     }
-    .into_any();
+    .into_eager_any();
     // The first day carries `EarlierControl` beside its date.
     let head = if is_first && show_earlier {
         view! {
@@ -1873,7 +1836,7 @@ pub(crate) fn render_day(
             {leagues}
         </section>
     }
-    .into_any()
+    .into_eager_any()
 }
 
 /// A click handler that toggles whether match `uid`'s score is revealed in the
@@ -2255,7 +2218,7 @@ pub(crate) fn MatchRow(m: MatchView, show_bo: bool, push: bool) -> impl IntoView
             {body}
         </div>
     }
-    .into_any()
+    .into_eager_any()
 }
 
 #[cfg(test)]
@@ -2915,7 +2878,7 @@ mod tests {
                 days: vec![day],
                 ..ScheduleView::default()
             };
-            let resource = Resource::new(|| (), move |()| std::future::ready(Ok(schedule.clone())));
+            let resource = json_resource(|| (), move |()| std::future::ready(Ok(schedule.clone())));
             resource.await.expect("the schedule loads");
             provide_context(SportMode(RwSignal::new(false)));
             let none = RwSignal::new(HashSet::new());

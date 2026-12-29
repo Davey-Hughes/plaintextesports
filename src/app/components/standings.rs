@@ -1,7 +1,9 @@
 //! Standings view components that aren't the playoff bracket: F1 / motorsport
-//! championship tables and the traditional-sports standings wrapper.
+//! championship tables and single-league standings beneath the schedule.
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
+use crate::app::eager::IntoEagerAny;
 use crate::app::prelude::*;
 use crate::types::{TftDayPanel, TftStandings};
 use leptos::prelude::*;
@@ -357,7 +359,7 @@ fn day_grid_view(s: &TftStandings, l: &TabLayout, show: bool, tournament: Option
             })}
         </div>
     }
-    .into_any()
+    .into_eager_any()
 }
 
 /// A TFT event's standings shown as tabs: one per day/stage panel, each carrying
@@ -427,7 +429,7 @@ fn TftResultsTabs(
             <div class="tft-standings-wrap">{body}</div>
         </section>
     }
-    .into_any()
+    .into_eager_any()
 }
 
 /// A TFT event's results (day/stage tabs), from the poller's cache. Carry the
@@ -435,7 +437,7 @@ fn TftResultsTabs(
 /// reveal scope and player links tied to the standings they actually display.
 #[component]
 pub(crate) fn TftEventResults(event: Signal<String>) -> impl IntoView {
-    let panels = Resource::new(
+    let panels = json_resource(
         move || event.get(),
         |ev| async move {
             if ev.is_empty() {
@@ -460,29 +462,40 @@ pub(crate) fn TftEventResults(event: Signal<String>) -> impl IntoView {
     }
 }
 
-/// The division/conference/group standings for a single traditional league,
-/// shown beneath the home-page schedule once the filters narrow to one league
-/// (the team-sport analogue of the esports single-event bracket). Empty league =
-/// nothing rendered.
+#[derive(Clone, Copy)]
+pub(crate) enum StandingsLeague {
+    Event(RwSignal<HashSet<String>>),
+    Traditional(Memo<String>),
+}
+
+/// All stages of a single selected esports event, or the division/conference/group
+/// standings of a single traditional league.
 #[component]
-pub(crate) fn TraditionalStandings(league: Memo<String>) -> impl IntoView {
-    let stages = Resource::new(
-        move || league.get(),
-        |lg| async move {
+pub(crate) fn LeagueStandings(league: StandingsLeague) -> impl IntoView {
+    let stages = json_resource(
+        move || match league {
+            StandingsLeague::Event(leagues) => leagues.with(|s| {
+                if s.len() == 1 {
+                    s.iter().next().cloned().unwrap_or_default()
+                } else {
+                    String::new()
+                }
+            }),
+            StandingsLeague::Traditional(league) => league.get(),
+        },
+        move |lg| async move {
             if lg.is_empty() {
-                Ok(Vec::new())
-            } else {
-                // No sport slug: these are traditional leagues (MLB, NHL, …),
-                // whose names are unique across sports and which resolve through
-                // `standings_for_event_name` before the sport-scoped lookup.
-                get_event_stages(String::new(), lg).await
+                return Ok(Vec::new());
+            }
+            match league {
+                StandingsLeague::Event(_) => get_event_stages_by_league(lg).await,
+                // Traditional league names resolve before the sport-scoped lookup.
+                StandingsLeague::Traditional(_) => get_event_stages(String::new(), lg).await,
             }
         },
     );
     view! {
-        // Transition, not Suspense: `stages` re-keys whenever the home filter
-        // narrows to a different single league, so keep the current table visible
-        // while the next loads instead of blanking it out between selections.
+        // Keep the current standings visible while a new selection loads.
         <Transition>
             {move || {
                 stages

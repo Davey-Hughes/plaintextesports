@@ -1,4 +1,5 @@
 //! The team schedule page.
+use crate::app::eager::IntoEagerAny;
 use crate::app::prelude::*;
 use leptos::prelude::*;
 use leptos_router::components::A;
@@ -27,7 +28,7 @@ pub(crate) fn TeamPage() -> impl IntoView {
     let earlier = use_context::<EarlierDays>().expect("earlier context").0;
     let sport_mode = use_context::<SportMode>().expect("sport mode context").0;
     let sport_slug = move || params.get().ok().map_or_default(|p| p.sport);
-    let schedule = Resource::new(
+    let schedule = json_resource(
         move || (sport_slug(), team(), tz.get(), hour24.get()),
         |(sp, t, z, h)| async move { get_team_schedule(sp, t, z, h).await },
     );
@@ -97,7 +98,7 @@ pub(crate) fn TeamPage() -> impl IntoView {
                                 </div>
                             </article>
                         }
-                            .into_any()
+                            .into_eager_any()
                     }
                     _ => {
                         view! {

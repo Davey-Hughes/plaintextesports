@@ -1,5 +1,5 @@
 //! The NBA player profile compares seasons and groups each season's stat lines.
-use super::season_stats::{DetailRow, detail_table, stat_highlights};
+use super::season_stats::{DetailRow, HistoryRow, detail_table, season_history, stat_highlights};
 use crate::types::{ALL_TEAMS, PlayerProfileTable};
 use leptos::prelude::*;
 use std::cmp::Reverse;
@@ -8,6 +8,11 @@ use std::collections::BTreeMap;
 type StatLabels = &'static [(&'static str, &'static str)];
 
 const HEADLINES: StatLabels = &[("PTS", "Points"), ("REB", "Rebounds"), ("AST", "Assists")];
+const HISTORY_COLUMNS: StatLabels = &[
+    ("PTS", "Points per game"),
+    ("REB", "Rebounds per game"),
+    ("AST", "Assists per game"),
+];
 const GROUPS: &[(&str, StatLabels)] = &[
     (
         "Shooting",
@@ -251,47 +256,18 @@ pub(super) fn nba_player_stats(tables: Vec<PlayerProfileTable>) -> AnyView {
     );
     let latest_details = year_details(teams);
 
-    let open_season = RwSignal::new(None::<usize>);
-    let history = seasons
-        .enumerate()
-        .map(|(index, (Reverse(season), teams))| {
-            let expanded = move || open_season.get() == Some(index);
-            let overview = season_overview(&teams);
-            let team = overview
-                .map(|(team, _)| team.to_string())
-                .filter(|team| !team.is_empty());
-            let overview = HEADLINES
+    let rows = seasons.map(|(Reverse(year), teams)| {
+        let overview = season_overview(&teams);
+        HistoryRow {
+            year,
+            team: overview.map_or("", |(team, _)| team).to_string(),
+            values: HISTORY_COLUMNS
                 .iter()
-                .map(|(key, _)| {
-                    let value = headline_value(overview.map(|(_, stats)| stats), key);
-                    view! { <td>{value}</td> }
-                })
-                .collect_view();
-            let teams = StoredValue::new(teams);
-            view! {
-                <tr>
-                    <th scope="row">
-                        <button type="button" class="history-season"
-                            aria-expanded=move || if expanded() { "true" } else { "false" }
-                            on:click=move |_| open_season.update(|open| {
-                                *open = (*open != Some(index)).then_some(index);
-                            })>
-                            {season} " "
-                        {team.map(|team| view! { <small>{team}</small> })}
-                        </button>
-                    </th>
-                    {overview}
-                </tr>
-                {move || expanded().then(|| view! {
-                    <tr>
-                        <td class="history-detail" colspan="4">
-                            {teams.with_value(|teams| year_details(teams).into_any())}
-                        </td>
-                    </tr>
-                })}
-            }
-        })
-        .collect_view();
+                .map(|(key, _)| headline_value(overview.map(|(_, stats)| stats), key))
+                .collect(),
+            details: teams,
+        }
+    });
     view! {
         <section class="detail-section seasonal-player-stats">
             <h2>{title}</h2>
@@ -301,18 +277,7 @@ pub(super) fn nba_player_stats(tables: Vec<PlayerProfileTable>) -> AnyView {
                 <h2>"Season stats"</h2>
                 {latest_details}
             </section>
-            <section class="season-history">
-                <h2>"Season history"</h2>
-                <table class="stat-table history-table" aria-label="Season history, per game">
-                    <thead><tr>
-                        <th scope="col">"Season"</th>
-                        <th scope="col"><abbr title="Points per game">"PTS"</abbr></th>
-                        <th scope="col"><abbr title="Rebounds per game">"REB"</abbr></th>
-                        <th scope="col"><abbr title="Assists per game">"AST"</abbr></th>
-                    </tr></thead>
-                    <tbody>{history}</tbody>
-                </table>
-            </section>
+            {season_history("Season history, per game", HISTORY_COLUMNS, rows, |teams| year_details(teams).into_any())}
         </section>
     }
     .into_any()

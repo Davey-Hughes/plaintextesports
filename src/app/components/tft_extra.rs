@@ -3,8 +3,10 @@
 //! resource keyed by the full event name (empty → nothing renders), so they drop
 //! into the event page next to [`super::standings::TftEventResults`].
 
+use crate::app::eager::IntoEagerAny;
 use crate::app::pages::match_detail::fmt_viewers;
 use crate::app::playoffs::section_reveal;
+use crate::app::prelude::json_resource;
 use crate::server::{get_event_broadcasts, get_tft_lobbies, get_tft_streamer_section};
 use crate::types::{StreamView, TftLobbyRound, TftStreamerSection};
 use leptos::prelude::*;
@@ -51,7 +53,7 @@ fn two_col(streams: Vec<StreamView>, gutter: impl Fn(&StreamView) -> String) -> 
         .enumerate()
         .map(|(i, s)| {
             let col = if i < mid { "stream-c1" } else { "stream-c2" };
-            stream_li(&s, gutter(&s), col).into_any()
+            stream_li(&s, gutter(&s), col).into_eager_any()
         })
         .collect()
 }
@@ -61,7 +63,7 @@ fn two_col(streams: Vec<StreamView>, gutter: impl Fn(&StreamView) -> String) -> 
 /// spoiler-gated — links, not results.
 #[component]
 pub(crate) fn TftStreamers(event: Signal<String>) -> impl IntoView {
-    let section = Resource::new(
+    let section = json_resource(
         move || event.get(),
         |ev| async move {
             if ev.is_empty() {
@@ -98,7 +100,7 @@ pub(crate) fn TftStreamers(event: Signal<String>) -> impl IntoView {
                         {more}
                     </section>
                 }
-                    .into_any()
+                    .into_eager_any()
             }}
         </Transition>
     }
@@ -166,7 +168,7 @@ fn platform_of(url: &str) -> &'static str {
 /// the poller has fetched the event.
 #[component]
 pub(crate) fn TftBroadcasts(event: Signal<String>) -> impl IntoView {
-    let streams = Resource::new(
+    let streams = json_resource(
         move || event.get(),
         |ev| async move {
             if ev.is_empty() {
@@ -189,7 +191,7 @@ pub(crate) fn TftBroadcasts(event: Signal<String>) -> impl IntoView {
                         <ul class="streams-grid">{two_col(list, |s| region_of(&s.name))}</ul>
                     </section>
                 }
-                    .into_any()
+                    .into_eager_any()
             }}
         </Transition>
     }
@@ -245,7 +247,7 @@ fn lob_withheld(seats: usize, label: &str) -> impl IntoView {
 /// placements reveal outcomes. A round selector switches the shown round.
 #[component]
 pub(crate) fn TftLobbies(event: Signal<String>) -> impl IntoView {
-    let rounds = Resource::new(
+    let rounds = json_resource(
         move || event.get(),
         |ev| async move {
             if ev.is_empty() {
@@ -263,7 +265,7 @@ pub(crate) fn TftLobbies(event: Signal<String>) -> impl IntoView {
                     return ().into_any();
                 }
                 let ev = event.get();
-                view! { <TftLobbiesInner rounds=list event=ev /> }.into_any()
+                view! { <TftLobbiesInner rounds=list event=ev /> }.into_eager_any()
             }}
         </Transition>
     }
@@ -355,7 +357,7 @@ fn TftLobbiesInner(rounds: Vec<TftLobbyRound>, event: String) -> impl IntoView {
                 {withheld}
                 {spacers}
             }
-            .into_any();
+            .into_eager_any();
         }
         let boxes = all[idx]
             .lobbies
@@ -405,7 +407,7 @@ fn TftLobbiesInner(rounds: Vec<TftLobbyRound>, event: String) -> impl IntoView {
             {boxes}
             {spacers}
         }
-        .into_any()
+        .into_eager_any()
     };
     view! {
         <section class="detail-section">

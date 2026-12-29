@@ -1,4 +1,5 @@
 //! Compact stat views shared by seasonal player profiles.
+use crate::app::eager::IntoEagerAny;
 use leptos::prelude::*;
 
 pub(super) struct DetailRow {
@@ -48,7 +49,7 @@ pub(super) fn detail_table(
                 {stat_table(title, headings, rows)}
             </section>
         }
-        .into_any()
+        .into_eager_any()
     })
 }
 
@@ -77,6 +78,33 @@ pub(super) fn season_history<T: Send + Sync + 'static>(
     rows: impl IntoIterator<Item = HistoryRow<T>>,
     year_details: fn(&T) -> AnyView,
 ) -> AnyView {
+    season_history_with_subtitle(label, None, columns, rows, year_details)
+}
+
+pub(super) fn season_history_with_subtitle<T: Send + Sync + 'static>(
+    label: &'static str,
+    subtitle: Option<&'static str>,
+    columns: &[(&str, &str)],
+    rows: impl IntoIterator<Item = HistoryRow<T>>,
+    year_details: fn(&T) -> AnyView,
+) -> AnyView {
+    let mut rows = rows.into_iter().map(|row| HistoryRow {
+        year: row.year,
+        team: row.team,
+        values: row.values,
+        details: Callback::new(move |()| year_details(&row.details)),
+    });
+    render_season_history(label, subtitle, columns, &mut rows)
+}
+
+// Keep the table and its disclosure handlers shared across sports in the WASM build.
+#[inline(never)]
+fn render_season_history(
+    label: &'static str,
+    subtitle: Option<&'static str>,
+    columns: &[(&str, &str)],
+    rows: &mut dyn Iterator<Item = HistoryRow<Callback<(), AnyView>>>,
+) -> AnyView {
     let open_season = RwSignal::new(None::<usize>);
     let colspan = (columns.len() + 1).to_string();
     let columns = columns
@@ -84,7 +112,6 @@ pub(super) fn season_history<T: Send + Sync + 'static>(
         .map(|(key, title)| view! { <th scope="col"><abbr title=title.to_string()>{key.to_string()}</abbr></th> })
         .collect_view();
     let history = rows
-        .into_iter()
         .enumerate()
         .map(
             |(
@@ -101,7 +128,6 @@ pub(super) fn season_history<T: Send + Sync + 'static>(
                     .into_iter()
                     .map(|value| view! { <td>{value}</td> })
                     .collect_view();
-                let details = StoredValue::new(details);
                 let colspan = colspan.clone();
                 view! {
                     <tr>
@@ -120,7 +146,7 @@ pub(super) fn season_history<T: Send + Sync + 'static>(
                     {move || expanded().then(|| view! {
                         <tr>
                             <td class="history-detail" colspan=colspan.clone()>
-                                {details.with_value(year_details)}
+                                {details.run(())}
                             </td>
                         </tr>
                     })}
@@ -130,12 +156,12 @@ pub(super) fn season_history<T: Send + Sync + 'static>(
         .collect_view();
     view! {
         <section class="season-history">
-            <h2>"Season history"</h2>
+            <h2>"Season history"{subtitle.map(|subtitle| view! { " " <small>{subtitle}</small> })}</h2>
             <table class="stat-table history-table" aria-label=label>
                 <thead><tr><th scope="col">"Season"</th>{columns}</tr></thead>
                 <tbody>{history}</tbody>
             </table>
         </section>
     }
-    .into_any()
+    .into_eager_any()
 }

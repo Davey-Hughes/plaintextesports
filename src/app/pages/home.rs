@@ -147,7 +147,7 @@ fn schedule_with_prefetch<K, Fut>(
     key: impl Fn() -> K + Copy + Send + Sync + 'static,
     fetch: impl Fn(K) -> Fut + Copy + Send + Sync + 'static,
     after_toggle: fn(&K) -> K,
-) -> Resource<Result<ScheduleView, ServerFnError>>
+) -> JsonResource<Result<ScheduleView, ServerFnError>>
 where
     K: Clone + PartialEq + Send + Sync + 'static,
     Fut: Future<Output = Result<ScheduleView, ServerFnError>> + Send + 'static,
@@ -163,7 +163,7 @@ where
     // rather than calling `key`, whose signals may be disposed by the time the
     // fetch returns if the viewer has left the page.
     let latest = StoredValue::new(untrack(key));
-    let resource = Resource::new(key, move |k| async move {
+    let resource = json_resource(key, move |k| async move {
         latest.set_value(k.clone());
         if let Some(p) = slot.try_update_value(|s| take_prefetched(s, &k)).flatten() {
             return Ok(p.view);

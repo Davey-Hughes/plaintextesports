@@ -75,14 +75,14 @@ pub(crate) fn BoxScoreView(
                     .into_any()
                 } else {
                     view! { <BoxScoreBody box_score=box_score.clone() revealed=revealed player_league=player_league /> }
-                        .into_any()
+                        .into_eager_any()
                 }
             })
         })
         .into_any()
     } else {
         view! { <BoxScoreBody box_score=box_score revealed=revealed player_league=player_league /> }
-            .into_any()
+            .into_eager_any()
     };
     view! {
         <section class="detail-section boxscore">

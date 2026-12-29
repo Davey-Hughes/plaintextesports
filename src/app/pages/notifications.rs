@@ -545,7 +545,7 @@ pub(crate) fn NotificationsPage() -> impl IntoView {
 
     // Resolve the starred ids to upcoming match views (re-fetches as you star or
     // remove); started/finished ids are dropped server-side.
-    let starred_matches = Resource::new(
+    let starred_matches = json_resource(
         move || {
             let mut uids: Vec<String> = starred.get().into_iter().collect();
             uids.sort_unstable();
@@ -881,7 +881,7 @@ pub(crate) fn NotificationsPage() -> impl IntoView {
                         </div>
                     </section>
                 }
-                    .into_any()
+                    .into_eager_any()
             }}
         </article>
     }

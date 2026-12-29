@@ -657,7 +657,7 @@ fn live_after_load<T>(
 /// put back after each silent refresh, since the refreshed subtree replaces what
 /// was on screen.
 pub(crate) fn setup_autorefresh<T>(
-    resource: Resource<Result<T, ServerFnError>>,
+    resource: JsonResource<Result<T, ServerFnError>>,
     is_live: fn(&T) -> bool,
     idle_refresh: bool,
 ) where
@@ -670,7 +670,7 @@ pub(crate) fn setup_autorefresh<T>(
 /// place: no 60-s idle refresh, and no scroll save and restore around its loads,
 /// so a reader who scrolls while one is in flight isn't pulled back.
 pub(crate) fn setup_autorefresh_in_place<T>(
-    resource: Resource<Result<T, ServerFnError>>,
+    resource: JsonResource<Result<T, ServerFnError>>,
     needs_refresh: Memo<bool>,
 ) where
     T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
@@ -681,7 +681,7 @@ pub(crate) fn setup_autorefresh_in_place<T>(
 /// The body of [`setup_autorefresh`]; `keep_scroll` puts the scroll position
 /// back after each silent refresh.
 fn autorefresh<T>(
-    resource: Resource<Result<T, ServerFnError>>,
+    resource: JsonResource<Result<T, ServerFnError>>,
     is_live: fn(&T) -> bool,
     needs_refresh: Option<Memo<bool>>,
     idle_refresh: bool,

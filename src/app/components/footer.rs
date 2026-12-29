@@ -5,7 +5,7 @@ use leptos_router::components::A;
 
 #[component]
 pub(crate) fn SiteFooter() -> impl IntoView {
-    let site = Resource::new(|| (), |()| async { get_site().await });
+    let site = json_resource(|| (), |()| async { get_site().await });
     let traditional = use_context::<SportMode>().expect("sport mode context").0;
     view! {
         <footer class="footer" id="site-footer">

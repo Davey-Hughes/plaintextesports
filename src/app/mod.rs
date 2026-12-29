@@ -16,6 +16,8 @@ mod playoffs;
 // through `crate::app::*`, the way `playoffs` already does.
 pub(crate) mod helpers;
 pub(crate) use helpers::*;
+mod eager;
+mod resource;
 // Browser-storage glue is entirely client-side, so the module (and its
 // re-export) only exist under hydrate; the server never references it.
 #[cfg(feature = "hydrate")]
@@ -42,8 +44,10 @@ pub(crate) use pages::*;
 /// at the top of this module is visible to its descendants: expanding that glob
 /// produced a 500-name list of Leptos traits.
 pub(crate) mod prelude {
+    pub(in crate::app) use super::eager::IntoEagerAny;
     #[cfg(feature = "hydrate")]
     pub(crate) use super::keys;
+    pub(crate) use super::resource::{JsonResource, json_resource};
     #[cfg(feature = "hydrate")]
     pub(crate) use super::storage::*;
     pub(in crate::app) use super::{

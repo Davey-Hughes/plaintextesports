@@ -1,5 +1,7 @@
 //! NHL player seasons, with distinct regular-season, playoff, and team lines.
-use super::season_stats::{DetailRow, detail_table, stat_highlights, stat_table};
+use super::season_stats::{
+    DetailRow, HistoryRow, detail_table, season_history_with_subtitle, stat_highlights, stat_table,
+};
 use crate::types::PlayerProfileTable;
 use leptos::prelude::*;
 use std::cmp::Reverse;
@@ -224,47 +226,27 @@ pub(super) fn nhl_player_stats(tables: Vec<PlayerProfileTable>, is_goalie: bool)
     );
     let latest_details = year_details(season, groups);
 
-    let open_season = RwSignal::new(None::<usize>);
-    let history = seasons
-        .enumerate()
-        .map(|(index, (Reverse(year), season))| {
-            let expanded = move || open_season.get() == Some(index);
-            let line = overview(&season.regular);
-            let team = match season.regular.len() {
+    let columns: Vec<_> = headlines
+        .iter()
+        .map(|&(key, label)| (key, stat_hint(key).unwrap_or(label)))
+        .collect();
+    let rows = seasons.map(|(Reverse(year), season)| {
+        let line = overview(&season.regular);
+        HistoryRow {
+            year,
+            team: match season.regular.len() {
                 0 => "Playoffs only",
                 1 => line.map_or("", |line| line.team.as_str()),
                 _ => "Team splits",
             }
-            .to_string();
-            let values = headlines
+            .to_string(),
+            values: headlines
                 .iter()
-                .map(|(key, _)| view! { <td>{stat_value(line, key)}</td> })
-                .collect_view();
-            let season = StoredValue::new(season);
-            view! {
-                <tr>
-                    <th scope="row">
-                        <button type="button" class="history-season"
-                            aria-expanded=move || if expanded() { "true" } else { "false" }
-                            on:click=move |_| open_season.update(|open| {
-                                *open = (*open != Some(index)).then_some(index);
-                            })>
-                            {year} " "
-                            {(!team.is_empty()).then(|| view! { <small>{team}</small> })}
-                        </button>
-                    </th>
-                    {values}
-                </tr>
-                {move || expanded().then(|| view! {
-                    <tr>
-                        <td class="history-detail" colspan="4">
-                            {season.with_value(|season| year_details(season, groups))}
-                        </td>
-                    </tr>
-                })}
-            }
-        })
-        .collect_view();
+                .map(|(key, _)| stat_value(line, key))
+                .collect(),
+            details: (season, groups),
+        }
+    });
     view! {
         <section class="detail-section seasonal-player-stats">
             <h2>{latest_title}</h2>
@@ -274,18 +256,13 @@ pub(super) fn nhl_player_stats(tables: Vec<PlayerProfileTable>, is_goalie: bool)
                 <h2>"Season stats"</h2>
                 {latest_details}
             </section>
-            <section class="season-history">
-                <h2>"Season history" " " <small>"Regular season"</small></h2>
-                <table class="stat-table history-table" aria-label="Season history, regular season">
-                    <thead><tr>
-                        <th scope="col">"Season"</th>
-                        {headlines.iter().map(|(key, label)| view! {
-                            <th scope="col"><abbr title=stat_hint(key).unwrap_or(label)>{*key}</abbr></th>
-                        }).collect_view()}
-                    </tr></thead>
-                    <tbody>{history}</tbody>
-                </table>
-            </section>
+            {season_history_with_subtitle(
+                "Season history, regular season",
+                Some(REGULAR),
+                &columns,
+                rows,
+                |(season, groups)| year_details(season, groups).into_any(),
+            )}
         </section>
     }
     .into_any()

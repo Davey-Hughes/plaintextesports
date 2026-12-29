@@ -4,6 +4,7 @@ use super::nba_player::nba_player_stats;
 use super::nfl_player::nfl_player_stats;
 use super::nhl_player::nhl_player_stats;
 use super::soccer_player::soccer_player_stats;
+use crate::app::eager::IntoEagerAny;
 use crate::app::prelude::*;
 use leptos::prelude::*;
 use leptos_meta::Title;
@@ -19,7 +20,7 @@ struct PlayerParams {
 #[component]
 pub(crate) fn PlayerPage() -> impl IntoView {
     let params = use_params::<PlayerParams>();
-    let profile = Resource::new(
+    let profile = json_resource(
         move || params.get().ok(),
         |p| async move {
             match p {
@@ -64,7 +65,7 @@ fn player_profile_view(profile: PlayerProfile) -> impl IntoView {
     } else if profile.sport == Sport::Soccer {
         soccer_player_stats(profile.tables, profile.subtitle == "Goalkeeper")
     } else {
-        player_tables(profile.tables).into_any()
+        player_tables(profile.tables).into_eager_any()
     };
     let team = (!profile.team.is_empty()).then(|| {
         let link = team_link(profile.sport, profile.team.clone(), &profile.team);
@@ -149,6 +150,33 @@ mod tests {
     }
 
     #[test]
+    fn nba_player_history_keeps_per_game_headers_and_omits_unavailable_totals() {
+        let html = render_profile(
+            Sport::Nba,
+            "Guard",
+            vec![stats(
+                "Regular Season Averages",
+                &["PTS", "REB", "AST"],
+                &[
+                    &["2025–26", "Boston Celtics", "22.5", "5.0", "4.1"],
+                    &["2024–25", "Boston Celtics", "18.6", "4.1", "3.1"],
+                    &["2024–25", "Chicago Bulls", "16.4", "3.0", "2.9"],
+                ],
+            )],
+        );
+        let (_, history) = html.split_once("Season history").unwrap();
+        assert!(history.contains("aria-label=\"Season history, per game\""));
+        assert!(history.contains("title=\"Points per game\">PTS</abbr>"));
+        assert!(history.contains("title=\"Rebounds per game\">REB</abbr>"));
+        assert!(history.contains("title=\"Assists per game\">AST</abbr>"));
+        assert!(history.contains(">22.5</td><td>5.0</td><td>4.1</td>"));
+        assert!(history.contains(">—</td><td>—</td><td>—</td>"));
+        assert_eq!(history.matches("aria-expanded=\"false\"").count(), 2);
+        assert!(!history.contains("history-detail"));
+        assert!(!history.contains(">Chicago Bulls<"));
+    }
+
+    #[test]
     fn nhl_player_page_leads_with_latest_skater_stats_before_history() {
         let html = render_profile(
             Sport::Nhl,
@@ -176,8 +204,11 @@ mod tests {
         assert!(latest.contains(">Goals</dt>") && latest.contains(">26</dd>"));
         assert!(latest.contains(">Scoring</h3>"));
         assert!(!latest.contains(">Playoffs</th>"));
+        assert!(history.contains("<small>Regular season</small></h2>"));
+        assert!(history.contains("aria-label=\"Season history, regular season\""));
         assert!(history.find("2024–25").unwrap() < history.find("2023–24").unwrap());
         assert_eq!(history.matches("aria-expanded=\"false\"").count(), 2);
+        assert!(!history.contains("history-detail"));
     }
 
     #[test]

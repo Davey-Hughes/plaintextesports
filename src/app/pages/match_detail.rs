@@ -15,8 +15,6 @@ pub(crate) struct DetailParams {
     id: i64,
 }
 
-/// A Grand Prix's results — each finished session's full finishing order, each
-/// spoiler-gated (hidden until revealed, like the rest of the site's scores).
 /// Stable in-page anchor for an F1 session/section (e.g. "Practice 1" →
 /// "f1sec-practice-1"), shared by the section ids and the jump-to nav.
 pub(crate) fn f1_anchor(name: &str) -> String {
@@ -25,83 +23,29 @@ pub(crate) fn f1_anchor(name: &str) -> String {
 
 #[component]
 pub(crate) fn F1Results(results: Vec<F1Result>, season: i64, round: i64) -> impl IntoView {
-    let sections = results
-        .into_iter()
-        .map(|r| {
-            let session = r.session;
-            let anchor = f1_anchor(&session);
-            let (revealed, toggle) = section_reveal(format!("f1res:{season}:{round}:{session}"));
-            let count = r.rows.len();
-            let rows = StoredValue::new(r.rows);
-            // Always render every row so revealing doesn't shift the page; the
-            // position column (just a row number) stays, and the driver /
-            // constructor / time blank out until revealed.
-            let order = move || {
-                let show = revealed.get();
-                rows.get_value()
+    motorsport_results(
+        results
+            .into_iter()
+            .map(|F1Result { session, rows }| ResultSection {
+                anchor: f1_anchor(&session),
+                key: format!("f1res:{season}:{round}:{session}"),
+                title: session,
+                rows: rows
                     .into_iter()
-                    .map(|row| {
-                        // Flags/logos are gated with the names — showing a flag while
-                        // the driver is blank would leak who finished where.
-                        let (driver, con, cabbr, detail, flag, clogo) = if show {
-                            (
-                                row.driver,
-                                row.constructor,
-                                row.constructor_abbrev,
-                                row.detail,
-                                row.flag,
-                                row.constructor_logo,
-                            )
-                        } else {
-                            (
-                                String::new(),
-                                String::new(),
-                                String::new(),
-                                String::new(),
-                                String::new(),
-                                String::new(),
-                            )
-                        };
-                        view! {
-                            <li class="f1-row">
-                                <span class="f1-pos">{row.pos}</span>
-                                <span class="f1-driver">
-                                    {team_logo(&flag, "f1-flag")}{driver}
-                                </span>
-                                <span class="f1-con">
-                                    {clogo_icon(&clogo)}{team_cell(con, cabbr)}
-                                </span>
-                                <span class="f1-detail">{detail}</span>
-                            </li>
-                        }
+                    .map(|row| ResultRow {
+                        pos: row.pos,
+                        name: row.driver,
+                        codriver: String::new(),
+                        team: row.constructor,
+                        time: row.detail,
+                        flag: row.flag,
+                        logo: row.constructor_logo,
+                        abbrev: row.constructor_abbrev,
                     })
-                    .collect_view()
-            };
-            view! {
-                <div class="f1-session" id=anchor>
-                    <button class="f1-session-head" on:click=toggle>
-                        <span class="f1-session-name">{session}</span>
-                        <span class="f1-session-toggle">
-                            {move || {
-                                if revealed.get() {
-                                    "hide results".to_string()
-                                } else {
-                                    format!("show results ({count})")
-                                }
-                            }}
-                        </span>
-                    </button>
-                    <ol class="f1-order">{order}</ol>
-                </div>
-            }
-        })
-        .collect_view();
-    view! {
-        <section class="detail-section">
-            <h2 class="section-title f1-results-title">"Results"</h2>
-            {sections}
-        </section>
-    }
+                    .collect(),
+            })
+            .collect(),
+    )
 }
 
 /// Stable in-page anchor for a motorsport result section (e.g. "Overall
@@ -111,59 +55,91 @@ pub(crate) fn motor_anchor(name: &str) -> String {
     format!("motorsec-{}", name.to_lowercase().replace(' ', "-"))
 }
 
-/// A set of finished motorsport classifications (the WRC overall + Power Stage,
-/// or each WEC/MotoGP session) rendered like [`F1Results`]: a "Results" section
-/// with one spoiler-gated sub-section each, reusing the F1 row layout (so the
-/// long-name hover popover on `.f1-driver`/`.f1-con` applies — WEC crews can be
-/// long). `key_prefix` scopes the per-section reveal keys: the event page passes
-/// the edition, a single match page passes its id, so each page's reveals stay
-/// distinct.
+/// Finished WRC/WEC/MotoGP classifications. The event edition or match id in
+/// `key_prefix` keeps each page's reveals distinct.
 #[component]
 // A `#[component]` prop. Leptos generates a props struct from this signature
 // and `view!` builds it at the call site, so props are owned by construction —
 // a borrowed prop would need a lifetime the macro has no way to name.
 #[allow(clippy::needless_pass_by_value)]
 pub(crate) fn MotorResultsView(results: Vec<MotorResult>, key_prefix: String) -> impl IntoView {
+    motorsport_results(
+        results
+            .into_iter()
+            .map(|MotorResult { title, rows }| ResultSection {
+                anchor: motor_anchor(&title),
+                key: format!("{key_prefix}:{title}"),
+                title,
+                rows: rows
+                    .into_iter()
+                    .map(|row| ResultRow {
+                        pos: row.pos,
+                        name: row.name,
+                        codriver: row.codriver,
+                        team: row.team,
+                        time: row.time,
+                        flag: row.flag,
+                        logo: String::new(),
+                        abbrev: String::new(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    )
+}
+
+struct ResultSection {
+    anchor: String,
+    key: String,
+    title: String,
+    rows: Vec<ResultRow>,
+}
+
+struct ResultRow {
+    pos: String,
+    name: String,
+    codriver: String,
+    team: String,
+    time: String,
+    flag: String,
+    logo: String,
+    abbrev: String,
+}
+
+fn motorsport_results(results: Vec<ResultSection>) -> impl IntoView {
     let sections = results
         .into_iter()
-        .map(|result| {
-            let MotorResult { title, rows } = result;
-            let anchor = motor_anchor(&title);
-            let (revealed, toggle) = section_reveal(format!("{key_prefix}:{title}"));
+        .map(|ResultSection { anchor, key, title, rows }| {
+            let (revealed, toggle) = section_reveal(key);
             let count = rows.len();
             let rows = StoredValue::new(rows);
-            // Always render every row so revealing doesn't shift the page; the
-            // position stays, names/team/time blank until revealed.
+            // Keep positions visible so revealing doesn't shift the page.
+            // Names, times, flags and logos can all give away the result.
             let order = move || {
                 let show = revealed.get();
-                rows.get_value()
-                    .into_iter()
-                    .map(|row| {
-                        let (name, codriver, team, time, flag) = if show {
-                            (row.name, row.codriver, row.team, row.time, row.flag)
-                        } else {
-                            (
-                                String::new(),
-                                String::new(),
-                                String::new(),
-                                String::new(),
-                                String::new(),
-                            )
-                        };
-                        view! {
-                            <li class="f1-row">
-                                <span class="f1-pos">{row.pos}</span>
-                                <span class="f1-driver">
-                                    {team_logo(&flag, "f1-flag")}{name}
-                                    {(!codriver.is_empty())
-                                        .then(|| view! { <span class="motor-codriver">{codriver}</span> })}
-                                </span>
-                                <span class="f1-con">{team}</span>
-                                <span class="f1-detail">{time}</span>
-                            </li>
-                        }
-                    })
-                    .collect_view()
+                rows.with_value(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            view! {
+                                <li class="f1-row">
+                                    <span class="f1-pos">{row.pos.clone()}</span>
+                                    <span class="f1-driver">
+                                        {show.then(|| (team_logo(&row.flag, "f1-flag"), row.name.clone()))}
+                                        {(show && !row.codriver.is_empty()).then(|| {
+                                            view! { <span class="motor-codriver">{row.codriver.clone()}</span> }
+                                        })}
+                                    </span>
+                                    <span class="f1-con">
+                                        {show.then(|| {
+                                            (clogo_icon(&row.logo), team_cell(row.team.clone(), row.abbrev.clone()))
+                                        })}
+                                    </span>
+                                    <span class="f1-detail">{show.then(|| row.time.clone())}</span>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                })
             };
             view! {
                 <div class="f1-session" id=anchor>
@@ -222,7 +198,7 @@ fn results_for(last: Option<&(String, MatchResults)>, uid: &str) -> Option<Match
 /// `Transition` with [`PageResults::first_load`].
 #[derive(Clone, Copy)]
 pub(crate) struct PageResults {
-    resource: Resource<ResultsLoad>,
+    resource: JsonResource<ResultsLoad>,
     last_good: RwSignal<Option<(String, MatchResults)>>,
 }
 
@@ -262,7 +238,7 @@ pub(crate) fn MatchDetailPage() -> impl IntoView {
     });
     let hour24 = use_context::<RwSignal<bool>>().expect("hour24 context");
     let tz = use_context::<RwSignal<String>>().expect("tz context");
-    let detail = Resource::new(
+    let detail = json_resource(
         move || (uid.get(), tz.get(), hour24.get()),
         |(uid, tz, h)| async move { get_match_detail(uid, tz, h).await },
     );
@@ -277,7 +253,7 @@ pub(crate) fn MatchDetailPage() -> impl IntoView {
     // The on-demand results load on their own resource so a slow (or 500ing)
     // upstream never delays the header — see `detail_view`. Each load carries the
     // uid it was for.
-    let resource = Resource::new(
+    let resource = json_resource(
         move || (uid.get(), tz.get(), hour24.get()),
         |(uid, tz, h)| async move {
             get_match_results(uid.clone(), tz, h)
@@ -341,7 +317,7 @@ pub(crate) fn MatchDetailPage() -> impl IntoView {
                         };
                         shown.map_or_else(
                             || view! { <p class="empty">"Match not found."</p> }.into_any(),
-                            |d| detail_view(d, results).into_any(),
+                            |d| detail_view(d, results).into_eager_any(),
                         )
                     })
             }}
@@ -410,7 +386,7 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
     let motor_watch: Vec<(&'static str, &'static str)> = motorsport_watch(&m.league).to_vec();
     // WEC's race broadcast is its YouTube channel; live-badge it during a session.
     let wec_live = (m.league == "WEC").then(|| {
-        Resource::new(
+        json_resource(
             || (),
             |()| async move {
                 get_youtube_live("@FIAWEC".to_string())
@@ -677,7 +653,7 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
             {if is_esports {
                 let base = streams.clone();
                 let uid_key = muid.clone();
-                let live = Resource::new(
+                let live = json_resource(
                     move || uid_key.clone(),
                     |uid| async move { get_live_streams(uid).await.unwrap_or_default() },
                 );
@@ -807,9 +783,9 @@ pub(crate) fn detail_view(d: MatchDetail, results: PageResults) -> impl IntoView
 /// finished session's results aren't available. Nothing otherwise.
 fn results_section(r: MatchResults, season: i64, round: i64, motor_key: String) -> AnyView {
     if let Some(fr) = r.f1_result {
-        view! { <F1Results results=vec![fr] season=season round=round /> }.into_any()
+        view! { <F1Results results=vec![fr] season=season round=round /> }.into_eager_any()
     } else if let Some(mr) = r.motor_result {
-        view! { <MotorResultsView results=vec![mr] key_prefix=motor_key /> }.into_any()
+        view! { <MotorResultsView results=vec![mr] key_prefix=motor_key /> }.into_eager_any()
     } else if r.unavailable {
         view! {
             <section class="detail-section">
@@ -1236,6 +1212,90 @@ pub(crate) fn SeriesRow(game: SeriesGame) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn motorsport_results_keep_positions_and_hide_spoilers_until_their_key_is_revealed() {
+        for (f1, key, anchor, pos, spoilers) in [
+            (
+                true,
+                "f1res:2026:7:Practice 1",
+                "f1sec-practice-1",
+                "7",
+                &[
+                    "F1 Driver",
+                    "Constructor",
+                    "CTR",
+                    "+2.974",
+                    "f1.svg",
+                    "constructor.svg",
+                ][..],
+            ),
+            (
+                false,
+                "motorres:Rally:Overall classification",
+                "motorsec-overall-classification",
+                "8",
+                &[
+                    "Rally Driver",
+                    "Co-driver",
+                    "Rally Team",
+                    "+51.800",
+                    "rally.svg",
+                ][..],
+            ),
+        ] {
+            for revealed in [false, true] {
+                let html = Owner::new().with(|| {
+                    let keys = if revealed {
+                        [key.to_string()].into()
+                    } else {
+                        std::collections::HashSet::new()
+                    };
+                    provide_context(crate::app::RevealedSections(RwSignal::new(keys)));
+                    if f1 {
+                        let results = vec![F1Result {
+                            session: "Practice 1".into(),
+                            rows: vec![F1ResultRow {
+                                pos: pos.into(),
+                                driver: "F1 Driver".into(),
+                                constructor: "Constructor".into(),
+                                constructor_abbrev: "CTR".into(),
+                                detail: "+2.974".into(),
+                                flag: "f1.svg".into(),
+                                constructor_logo: "constructor.svg".into(),
+                            }],
+                        }];
+                        view! { <F1Results results=results season=2026 round=7 /> }.to_html()
+                    } else {
+                        let results = vec![MotorResult {
+                            title: "Overall classification".into(),
+                            rows: vec![MotorResultRow {
+                                pos: pos.into(),
+                                name: "Rally Driver".into(),
+                                codriver: "Co-driver".into(),
+                                team: "Rally Team".into(),
+                                time: "+51.800".into(),
+                                flag: "rally.svg".into(),
+                            }],
+                        }];
+                        view! { <MotorResultsView results=results key_prefix="motorres:Rally".into() /> }
+                            .to_html()
+                    }
+                });
+                assert!(html.contains(&format!("id=\"{anchor}\"")));
+                assert!(html.contains(&format!("class=\"f1-pos\">{pos}</span>")));
+                assert!(html.contains(if revealed {
+                    "hide results"
+                } else {
+                    "show results (1)"
+                }));
+                for spoiler in spoilers {
+                    assert_eq!(html.contains(spoiler), revealed, "{key}: {spoiler}");
+                }
+            }
+        }
+    }
 
     /// Results carrying a box score, told apart by its pending flag.
     fn with_box_score(pending: bool) -> MatchResults {
