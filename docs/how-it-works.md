@@ -19,6 +19,16 @@ Back to the [README](../README.md).
   and selections in unchanged text stay in place when only scores, winner
   styling or clock values change. Scores, winner styling and live clock labels
   stay hidden until revealed.
+- The **PWHL playoff bracket** uses ESPN's matchups and series wins. Starting
+  with the [2027 playoffs](https://www.thepwhl.com/en/news/2026/october/02/pwhl-announces-2026-27-regular-season-schedule),
+  eight teams play a best-of-three first round, followed by best-of-five
+  conference finals and a best-of-five Walter Cup Final. Through 2026, both
+  the semifinals and the final were best of five. From 2027 the server waits
+  for all four opening matchups before replacing the cached bracket. It checks
+  a lone conference final against the standings and waits for both conference
+  finals before showing the Cup Final. A later pairing can confirm a winner
+  even if ESPN hasn't reported the deciding score. In that case the score
+  stays blank. Saved reveals follow the teams as the bracket is reordered.
 - Fetching is **depth-aware**: the idle cadence does a *deep scan*, paginating
   the upcoming feed across the whole `UPCOMING_DAYS` window so a tier-1 event is
   found even behind hundreds of low-tier matches; frequent active polls fetch

@@ -2040,9 +2040,6 @@ fn nba_bracket(events: Vec<Event>) -> Vec<BracketRound> {
 
 // ----- PWHL playoff bracket --------------------------------------------------
 
-/// Games a PWHL playoff series needs to be won (best of five).
-const PWHL_WINS_TO_CLINCH: i64 = 3;
-
 /// The Walter Cup bracket for a season (empty outside the playoffs). The
 /// playoffs run from the end of April into June of the season's end year.
 ///
@@ -2054,12 +2051,13 @@ pub async fn fetch_pwhl_bracket(
     client: &reqwest::Client,
     lg: &EspnLeague,
     end_year: i32,
+    standings: &[EventInfo],
 ) -> Result<Vec<BracketRound>, reqwest::Error> {
     let (Some(start), Some(end)) = (ymd(end_year, 4, 1), ymd(end_year, 7, 15)) else {
         return Ok(Vec::new());
     };
     let events = fetch_scoreboard_events(client, lg.espn_sport, lg.league, start, end).await?;
-    Ok(pwhl_bracket(events))
+    Ok(pwhl_bracket(events, end_year, standings))
 }
 
 /// Assemble the PWHL postseason into rounds. ESPN gives these games no round
@@ -2067,13 +2065,12 @@ pub async fn fetch_pwhl_bracket(
 /// false after a clinch. So: group the games by team pair, take each team's
 /// series wins as the most any game of the pair reported (an unplayed game's
 /// block can be empty or stale), orient the pair from its first game so the
-/// sides stay put as home ice alternates, call the winner at
-/// [`PWHL_WINS_TO_CLINCH`] wins, and work out the round from who had already
-/// won a series.
+/// sides stay put as home ice alternates, and trace each team through its
+/// successive opponents, even when the previous series score is stale.
 // A flat procedure: long because it has many steps, not because it nests.
 // A reviewer is the right check on that, not a line count.
 #[allow(clippy::too_many_lines)]
-fn pwhl_bracket(events: Vec<Event>) -> Vec<BracketRound> {
+fn pwhl_bracket(events: Vec<Event>, end_year: i32, standings: &[EventInfo]) -> Vec<BracketRound> {
     use std::collections::HashMap;
     struct Acc {
         first: (Timestamp, i64),
@@ -2084,10 +2081,9 @@ fn pwhl_bracket(events: Vec<Event>) -> Vec<BracketRound> {
         id_a: String,
         id_b: String,
         wins: HashMap<String, i64>,
-        wins_a: i64,
-        wins_b: i64,
     }
     let mut map: HashMap<(String, String), Acc> = HashMap::new();
+    let mut conferences = HashMap::new();
     for e in events {
         if e.season.kind != 3 {
             continue;
@@ -2121,6 +2117,15 @@ fn pwhl_bracket(events: Vec<Event>) -> Vec<BracketRound> {
         } else {
             (idb.clone(), ida.clone())
         };
+        for team in [&away.team, &home.team] {
+            let name = team.full_name();
+            if let Some(index) = standings
+                .iter()
+                .position(|table| table.standings.iter().any(|row| row.team == name))
+            {
+                conferences.insert(team.id.clone(), index);
+            }
+        }
         let played = (e.status.r#type.state == "post").then_some((ts, id));
         let wins: HashMap<String, i64> = comp
             .series
@@ -2136,8 +2141,6 @@ fn pwhl_bracket(events: Vec<Event>) -> Vec<BracketRound> {
             id_a: ida.clone(),
             id_b: idb.clone(),
             wins: HashMap::new(),
-            wins_a: 0,
-            wins_b: 0,
         });
         // Side a is game 1's away team (the lower seed) and side b its home team
         // (the higher seed), so the orientation holds still as home ice alternates.
@@ -2158,65 +2161,92 @@ fn pwhl_bracket(events: Vec<Event>) -> Vec<BracketRound> {
         }
     }
     let mut series: Vec<Acc> = map.into_values().collect();
-    for s in &mut series {
-        s.wins_a = s.wins.get(&s.id_a).copied().unwrap_or(0);
-        s.wins_b = s.wins.get(&s.id_b).copied().unwrap_or(0);
-    }
     series.sort_by_key(|s| (s.first, s.last.1));
 
-    // Round r = one past the latest round either team has already won through.
-    let mut won_round: HashMap<String, u32> = HashMap::new();
-    let mut placed: Vec<(u32, Acc)> = Vec::new();
-    for s in series {
-        let round = [&s.id_a, &s.id_b]
+    // Without all eight opening teams, two wins could be a conference-final
+    // lead. An empty result keeps the cached bracket until the feed fills in.
+    if end_year >= 2027 {
+        let opening_teams: std::collections::HashSet<_> = series
             .iter()
-            .filter_map(|id| won_round.get(*id))
-            .max()
-            .map_or(0, |r| r + 1);
-        if s.wins_a >= PWHL_WINS_TO_CLINCH {
-            won_round.insert(s.id_a.clone(), round);
-        } else if s.wins_b >= PWHL_WINS_TO_CLINCH {
-            won_round.insert(s.id_b.clone(), round);
+            .take(4)
+            .flat_map(|s| [&s.id_a, &s.id_b])
+            .collect();
+        if opening_teams.len() != 8 {
+            return Vec::new();
         }
-        placed.push((round, s));
+        // With both conference finals missing, a lone fifth series could be
+        // the Cup Final. Confirm its conference before showing it on its own.
+        if let [_, _, _, _, fifth] = series.as_slice()
+            && (standings.len() != 2
+                || !conferences.contains_key(&fifth.id_a)
+                || conferences.get(&fifth.id_a) != conferences.get(&fifth.id_b))
+        {
+            series.truncate(4);
+        }
     }
-    let mut per_round: HashMap<u32, u32> = HashMap::new();
-    for (r, _) in &placed {
-        *per_round.entry(*r).or_insert(0) += 1;
-    }
+
+    // Single elimination: facing a new opponent proves advancement even
+    // when the previous series hasn't reported the clinching win yet.
+    let mut previous: HashMap<String, (usize, &str)> = HashMap::new();
     let mut slot_counter: HashMap<u32, u32> = HashMap::new();
     let mut raws: Vec<RawSeries> = Vec::new();
-    for (round, s) in placed {
-        let slot = slot_counter.entry(round).or_insert(0);
-        let this_slot = *slot;
-        *slot += 1;
-        let title = match per_round[&round] {
-            1 if round > 0 => "Walter Cup Final".to_string(),
-            2 => "Semifinals".to_string(),
-            4 => "Quarterfinals".to_string(),
-            _ => format!("Round {}", round + 1),
+    for s in series {
+        let prior = [&s.id_a, &s.id_b].map(|id| previous.get(id).copied());
+        // In a two-round bracket, one semifinal identifies the final. In
+        // the expanded bracket both teams must come from the same round.
+        let round = match prior {
+            [None, None] => 0,
+            [Some(_), None] | [None, Some(_)] if end_year < 2027 => 1,
+            [Some((a, _)), Some((b, _))] if raws[a].round == raws[b].round => raws[a].round + 1,
+            _ => continue,
         };
-        let winner = if s.wins_a >= PWHL_WINS_TO_CLINCH {
+        let feed = prior.map(|entry| {
+            entry.map(|(index, side)| {
+                let source = &mut raws[index];
+                if source.winner.is_empty() {
+                    source.winner = side.to_string();
+                    source.score_a = None;
+                    source.score_b = None;
+                }
+                (String::new(), source.round, source.slot)
+            })
+        });
+        // ESPN may list only one conference final while the other pairing
+        // is undecided. The season format fixes both the title and the clinch.
+        let (title, to_clinch) = match (end_year >= 2027, round) {
+            (true, 0) => ("First Round".to_string(), 2),
+            (true, 1) => ("Conference Finals".to_string(), 3),
+            (false, 0) => ("Semifinals".to_string(), 3),
+            (true, 2) | (false, 1) => ("Walter Cup Final".to_string(), 3),
+            _ => (format!("Round {}", round + 1), 3),
+        };
+        let wins_a = s.wins.get(&s.id_a).copied().unwrap_or(0);
+        let wins_b = s.wins.get(&s.id_b).copied().unwrap_or(0);
+        let winner = if wins_a >= to_clinch {
             "a"
-        } else if s.wins_b >= PWHL_WINS_TO_CLINCH {
+        } else if wins_b >= to_clinch {
             "b"
         } else {
             ""
         };
+        let slot = slot_counter.entry(round).or_default();
+        previous.insert(s.id_a, (raws.len(), "a"));
+        previous.insert(s.id_b, (raws.len(), "b"));
         raws.push(RawSeries {
             section: String::new(),
             round,
-            slot: this_slot,
+            slot: *slot,
             round_title: title,
             team_a: s.team_a,
             team_b: s.team_b,
-            score_a: Some(s.wins_a),
-            score_b: Some(s.wins_b),
+            score_a: Some(wins_a),
+            score_b: Some(wins_b),
             winner: winner.to_string(),
             // Link the last game played; a scheduled one has no box score yet.
             match_id: s.last_played.unwrap_or(s.last).1,
-            feed: [None, None],
+            feed,
         });
+        *slot += 1;
     }
     bracket_build::build(&raws)
 }
@@ -2377,7 +2407,7 @@ mod tests {
     fn pwhl_bracket_2026_walter_cup() {
         let sb: Scoreboard =
             serde_json::from_str(include_str!("testdata/espn_pwhl_postseason_2026.json")).unwrap();
-        let rounds = pwhl_bracket(sb.events);
+        let rounds = pwhl_bracket(sb.events, 2026, &[]);
         assert_eq!(rounds.len(), 2);
         assert_eq!(rounds[0].title, "Semifinals");
         let semis: Vec<_> = rounds[0]
@@ -2418,6 +2448,164 @@ mod tests {
         assert_eq!(f.match_id, 401_935_274); // the May 20 clincher
     }
 
+    #[test]
+    fn pwhl_bracket_2026_keeps_the_final_with_one_missing_semifinal() {
+        let mut sb: Scoreboard =
+            serde_json::from_str(include_str!("testdata/espn_pwhl_postseason_2026.json")).unwrap();
+        sb.events.retain(|event| {
+            !event.competitions[0]
+                .competitors
+                .iter()
+                .any(|side| side.team.label() == "Frost")
+        });
+        let rounds = pwhl_bracket(sb.events, 2026, &[]);
+        assert_eq!(rounds.len(), 2);
+        assert_eq!(rounds[1].title, "Walter Cup Final");
+        let cup = &rounds[1].matches[0];
+        assert_eq!(cup.feeders, [(0, 0)]);
+        assert_eq!(cup.match_id, 401_935_274);
+        assert_eq!(cup.winner, "b");
+    }
+
+    fn pwhl_series(day: u8, a: &str, b: &str, wins_a: i64, wins_b: i64) -> Event {
+        serde_json::from_value(serde_json::json!({
+            "id": day.to_string(),
+            "date": format!("2027-05-{day:02}T23:00Z"),
+            "season": {"type": 3},
+            "status": {"type": {"state": "post"}},
+            "competitions": [{
+                "competitors": [
+                    {"homeAway": "away", "team": {"id": a, "shortDisplayName": a}},
+                    {"homeAway": "home", "team": {"id": b, "shortDisplayName": b}}
+                ],
+                "series": {"competitors": [
+                    {"id": a, "wins": wins_a}, {"id": b, "wins": wins_b}
+                ]}
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pwhl_bracket_2027_advances_first_round_winners_after_two_wins() {
+        for (wins, winner) in [(2, ""), (3, "b")] {
+            let events = vec![
+                pwhl_series(1, "Charge", "Fleet", 2, 0),
+                pwhl_series(2, "Sirens", "Victoire", 1, 2),
+                pwhl_series(3, "Torrent", "Frost", 2, 1),
+                pwhl_series(4, "Clutch", "Goldeneyes", 0, 2),
+                pwhl_series(10, "Charge", "Victoire", 3, 2),
+                pwhl_series(11, "Torrent", "Goldeneyes", 1, 3),
+                pwhl_series(20, "Charge", "Goldeneyes", 1, wins),
+            ];
+            let rounds = pwhl_bracket(events, 2027, &[]);
+            assert_eq!(rounds.len(), 3);
+            assert_eq!(rounds[0].title, "First Round");
+            assert_eq!(rounds[0].matches.len(), 4);
+            for (id, side) in [(1, "a"), (2, "b"), (3, "a"), (4, "b")] {
+                let series = rounds[0].matches.iter().find(|m| m.match_id == id).unwrap();
+                assert_eq!(series.winner, side);
+            }
+            assert_eq!(rounds[1].title, "Conference Finals");
+            assert_eq!(rounds[1].matches.len(), 2);
+            for m in &rounds[1].matches {
+                assert_eq!(m.feeders.len(), 2);
+            }
+            assert_eq!(rounds[2].title, "Walter Cup Final");
+            assert_eq!(rounds[2].matches.len(), 1);
+            assert_eq!(rounds[2].matches[0].feeders.len(), 2);
+            assert_eq!(rounds[2].matches[0].winner, winner);
+        }
+    }
+
+    fn pwhl_conferences() -> Vec<EventInfo> {
+        conferences_from(
+            serde_json::from_value(serde_json::json!({"children": [
+                {"name": "East", "standings": {"entries": [
+                    {"team": {"displayName": "Charge"}}, {"team": {"displayName": "Victoire"}}
+                ]}},
+                {"name": "West", "standings": {"entries": [{"team": {"displayName": "Goldeneyes"}}]}}
+            ]}))
+            .unwrap(),
+            &PWHL,
+        )
+    }
+
+    #[test]
+    fn pwhl_bracket_2027_lone_conference_final_still_needs_three_wins() {
+        let events = vec![
+            pwhl_series(1, "Charge", "Fleet", 2, 1),
+            pwhl_series(2, "Sirens", "Victoire", 0, 2),
+            pwhl_series(3, "Torrent", "Frost", 1, 1),
+            pwhl_series(4, "Clutch", "Goldeneyes", 0, 1),
+            pwhl_series(10, "Charge", "Victoire", 2, 0),
+        ];
+        let rounds = pwhl_bracket(events, 2027, &pwhl_conferences());
+        assert_eq!(rounds.len(), 2);
+        assert_eq!(rounds[0].title, "First Round");
+        let open = rounds[0].matches.iter().find(|m| m.match_id == 3).unwrap();
+        assert_eq!(open.winner, "");
+        assert_eq!(rounds[1].title, "Conference Finals");
+        assert_eq!(rounds[1].matches[0].winner, "");
+    }
+
+    #[test]
+    fn pwhl_bracket_missing_openers_cannot_prove_a_two_win_clinch() {
+        for first in [None, Some(pwhl_series(1, "Charge", "Fleet", 2, 1))] {
+            let mut events = vec![
+                pwhl_series(3, "Torrent", "Frost", 1, 1),
+                pwhl_series(4, "Clutch", "Goldeneyes", 0, 2),
+                pwhl_series(10, "Charge", "Victoire", 2, 1),
+            ];
+            events.extend(first);
+            assert_eq!(pwhl_bracket(events, 2027, &[]), []);
+        }
+    }
+
+    #[test]
+    fn pwhl_bracket_cup_final_waits_for_both_conference_finals() {
+        for east in [false, true] {
+            let mut events = vec![
+                pwhl_series(1, "Charge", "Fleet", 2, 1),
+                pwhl_series(2, "Sirens", "Victoire", 0, 2),
+                pwhl_series(3, "Torrent", "Frost", 2, 0),
+                pwhl_series(4, "Clutch", "Goldeneyes", 0, 2),
+                pwhl_series(20, "Goldeneyes", "Charge", 2, 1),
+            ];
+            if east {
+                events.push(pwhl_series(10, "Charge", "Victoire", 3, 0));
+            }
+            let rounds = pwhl_bracket(events, 2027, &pwhl_conferences());
+            assert_eq!(rounds.len(), if east { 2 } else { 1 });
+            if east {
+                assert_eq!(rounds[1].matches.len(), 1);
+                assert_eq!(rounds[1].matches[0].match_id, 10);
+            }
+        }
+    }
+
+    #[test]
+    fn pwhl_bracket_missing_series_wins_do_not_make_a_new_opener() {
+        let events = vec![
+            pwhl_series(1, "Charge", "Fleet", 1, 1),
+            pwhl_series(2, "Sirens", "Victoire", 0, 0),
+            pwhl_series(3, "Torrent", "Frost", 2, 0),
+            pwhl_series(4, "Clutch", "Goldeneyes", 0, 2),
+            pwhl_series(10, "Charge", "Victoire", 2, 0),
+            pwhl_series(11, "Torrent", "Goldeneyes", 1, 1),
+        ];
+        let rounds = pwhl_bracket(events, 2027, &[]);
+        assert_eq!(rounds[0].matches.len(), 4);
+        for (id, winner) in [(1, "a"), (2, "b")] {
+            let prior = rounds[0].matches.iter().find(|m| m.match_id == id).unwrap();
+            assert_eq!(prior.winner, winner);
+            assert_eq!((prior.score_a, prior.score_b), (None, None));
+        }
+        let conference = &rounds[1].matches[0];
+        assert_eq!(conference.winner, "");
+        assert_eq!(conference.feeders, [(0, 0), (0, 1)]);
+    }
+
     /// The first 8 postseason games by date, plus an unplayed Victoire-Frost
     /// game after them with no series block.
     fn pwhl_early_postseason_events() -> Vec<Event> {
@@ -2449,7 +2637,7 @@ mod tests {
 
     #[test]
     fn pwhl_bracket_ignores_unplayed_games_and_keeps_orientation() {
-        let rounds = pwhl_bracket(pwhl_early_postseason_events());
+        let rounds = pwhl_bracket(pwhl_early_postseason_events(), 2026, &[]);
         assert_eq!(rounds.len(), 1);
         assert_eq!(rounds[0].matches.len(), 2);
         // Two series in one round are never the Final.
@@ -2494,7 +2682,7 @@ mod tests {
     fn pwhl_bracket_lone_round_zero_series_is_not_the_final() {
         let mut evs = pwhl_early_postseason_events();
         evs.retain(|e| e.id == "401935394" || e.id == "401935347");
-        let rounds = pwhl_bracket(evs);
+        let rounds = pwhl_bracket(evs, 2026, &[]);
         assert_eq!(rounds.len(), 1);
         assert_ne!(rounds[0].title, "Walter Cup Final");
     }
@@ -2509,7 +2697,7 @@ mod tests {
                 }
             }
         }
-        let rounds = pwhl_bracket(evs);
+        let rounds = pwhl_bracket(evs, 2026, &[]);
         assert_eq!(rounds.iter().map(|r| r.matches.len()).sum::<usize>(), 1);
     }
 

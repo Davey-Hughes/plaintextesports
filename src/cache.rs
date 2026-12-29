@@ -427,6 +427,7 @@ async fn refresh_brackets(client: &reqwest::Client, now: Timestamp) {
     // MLB names its season by the calendar year its Oct–Nov postseason plays in.
     let nfl_year = season_year(Sport::Nfl, now);
     let hoops_year = season_year(Sport::Nba, now);
+    let pwhl_tables = read_tables(&PWHL_STANDINGS);
     let mlb_year = season_year(Sport::Mlb, now);
     let (soccer, nfl, nba, nhl, mlb, pwhl) = tokio::join!(
         crate::espn::fetch_soccer_bracket(client, &WORLD_CUP, wc_year),
@@ -434,7 +435,7 @@ async fn refresh_brackets(client: &reqwest::Client, now: Timestamp) {
         crate::espn::fetch_nba_bracket(client, &NBA, hoops_year),
         crate::nhl::fetch_bracket(client, hoops_year),
         crate::mlb::fetch_bracket(client, mlb_year),
-        crate::espn::fetch_pwhl_bracket(client, &PWHL, hoops_year),
+        crate::espn::fetch_pwhl_bracket(client, &PWHL, hoops_year, &pwhl_tables),
     );
     update_bracket(
         "World Cup",

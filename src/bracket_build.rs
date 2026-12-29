@@ -483,6 +483,17 @@ mod tests {
     }
 
     #[test]
+    fn seeded_next_round_keeps_feeders_when_results_are_missing() {
+        let rounds = build(&[
+            game("east", 0, 0, "A", "B", ""),
+            game("east", 0, 1, "C", "D", ""),
+            game("east", 1, 0, "B", "D", ""),
+        ]);
+        // A bracket-only page reveals teams with no feeders immediately.
+        assert_eq!(rounds[1].matches[0].feeders, [(0, 0), (0, 1)]);
+    }
+
+    #[test]
     fn undecided_future_round_uses_structural_edges() {
         // First round decided, semifinal not yet (placeholder teams) → structural
         // 2k/2k+1 pairing still connects the future column.

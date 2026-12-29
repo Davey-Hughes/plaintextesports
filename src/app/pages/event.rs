@@ -118,6 +118,7 @@ pub(crate) fn EventStageCombo(
             swiss_grid.set(grid);
         }
     };
+    let pwhl = event.event == "PWHL";
     let EventInfo {
         tournament_id,
         stage,
@@ -180,7 +181,7 @@ pub(crate) fn EventStageCombo(
                 {grid_view}
                 {list_view}
             </div>
-            <Bracket rounds=rounds tournament_id sport bracket_only times=times.get_value() />
+            <Bracket rounds=rounds tournament_id sport bracket_only pwhl times=times.get_value() />
         </div>
     }
 }

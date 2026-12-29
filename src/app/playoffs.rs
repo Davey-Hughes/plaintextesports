@@ -190,13 +190,13 @@ pub(crate) fn apply_stage(set: &mut HashSet<String>, bn: &str, bs: &str, stage: 
     }
 }
 
-/// Whether a bracket match has actually been played: it has both scores and
-/// either a decided winner or a non-zero score. A 0–0 with no winner is an
-/// unplayed/upcoming match, not a real result, so it never gets a score stage.
+/// A later pairing can establish a winner before the feed reports the score.
+/// A 0–0 with no winner is an upcoming match and has no result to reveal.
 fn bm_played(m: &BracketMatch) -> bool {
-    m.score_a.is_some()
-        && m.score_b.is_some()
-        && (!m.winner.is_empty() || m.score_a != Some(0) || m.score_b != Some(0))
+    !m.winner.is_empty()
+        || (m.score_a.is_some()
+            && m.score_b.is_some()
+            && (m.score_a != Some(0) || m.score_b != Some(0)))
 }
 
 /// The furthest a series can be revealed: 0 if its teams are undecided (TBD —
@@ -1085,6 +1085,116 @@ const LABEL_EM: f64 = 1.5; // section banner
 const LABEL_GAP: f64 = 1.2; // below the banner, above the title
 const TOP_PAD: f64 = 0.3; // above the topmost banner/title
 
+#[cfg(all(test, feature = "ssr"))]
+#[test]
+fn seeded_second_round_stays_hidden_without_reported_winners() {
+    use crate::bracket_build::{RawSeries, build};
+
+    let series = |round, slot, a: &str, b: &str| RawSeries {
+        round,
+        slot,
+        team_a: a.into(),
+        team_b: b.into(),
+        ..Default::default()
+    };
+    let rounds = build(&[
+        series(0, 0, "Bruins", "Sabres"),
+        series(0, 1, "Flyers", "Senators"),
+        series(1, 0, "Sabres", "Flyers"),
+    ]);
+    let html = Owner::new().with(|| {
+        view! { <Bracket rounds tournament_id=1 sport=Sport::Nhl bracket_only=true /> }.to_html()
+    });
+    for team in ["Bruins", "Sabres", "Flyers", "Senators"] {
+        assert_eq!(html.matches(team).count(), 1, "{team} only in the opener");
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+#[test]
+fn revealing_one_series_keeps_the_other_advancing_team_out_of_the_tooltip() {
+    use crate::bracket_build::{RawSeries, build};
+
+    let series = |round, slot, a: &str, b: &str| RawSeries {
+        round,
+        slot,
+        team_a: a.into(),
+        team_b: b.into(),
+        winner: "a".into(),
+        score_a: Some(2),
+        score_b: Some(1),
+        match_id: i64::from(round),
+        ..Default::default()
+    };
+    let rounds = build(&[
+        series(0, 0, "Charge", "Fleet"),
+        series(0, 1, "Victoire", "Sirens"),
+        series(1, 0, "Charge", "Victoire"),
+    ]);
+    let html = Owner::new().with(|| {
+        let revealed = HashSet::from(["bn:1:0:0".into(), "bs:1:0:0".into()]);
+        provide_context(RevealedSections(RwSignal::new(revealed)));
+        view! { <Bracket rounds tournament_id=1 sport=Sport::Nhl bracket_only=true /> }.to_html()
+    });
+    assert!(html.contains("bk-team-link"));
+    assert_eq!(html.matches("Victoire").count(), 1);
+}
+
+#[cfg(all(test, feature = "ssr"))]
+#[test]
+fn pwhl_reveals_follow_the_pairing_when_the_openers_move() {
+    use crate::types::EventInfo;
+
+    let opener = |a: &str, b: &str, score| BracketMatch {
+        team_a: a.into(),
+        team_b: b.into(),
+        score_a: Some(score),
+        score_b: Some(0),
+        ..Default::default()
+    };
+    for reversed in [false, true] {
+        let mut matches = vec![
+            opener("Fleet", "Charge", 2),
+            opener("Sirens", "Victoire", 1),
+        ];
+        if reversed {
+            matches.reverse();
+        }
+        let event = EventInfo {
+            event: "PWHL".into(),
+            tournament_id: 1,
+            sport: Sport::Nhl,
+            rounds: vec![BracketRound {
+                matches,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = Owner::new().with(|| {
+            let revealed = HashSet::from([
+                "bn:1:pwhl:Charge:Fleet".into(),
+                "bs:1:pwhl:Charge:Fleet".into(),
+            ]);
+            provide_context(RevealedSections(RwSignal::new(revealed)));
+            view! { <EventStageCombo event swiss_grid=RwSignal::new(false) /> }.to_html()
+        });
+        assert!(html.contains("class=\"bk-score\">2</span>"));
+        assert!(!html.contains("class=\"bk-score\">1</span>"));
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+#[test]
+fn a_known_winner_can_be_revealed_without_a_score() {
+    let m = BracketMatch {
+        team_a: "Charge".into(),
+        team_b: "Fleet".into(),
+        winner: "a".into(),
+        ..Default::default()
+    };
+    assert_eq!(bm_max_stage(&m), 2);
+}
+
 #[component]
 // One component is one `view!` tree. Splitting it means inventing child
 // components whose only job is to make this number smaller, which moves the
@@ -1096,6 +1206,7 @@ pub(crate) fn Bracket(
     /// The event's sport, so a match link can build the right `/match/{uid}`.
     sport: Sport,
     bracket_only: bool,
+    #[prop(optional)] pwhl: bool,
     /// `match_id -> (day_key, clock_label)` for the event's matches, so the
     /// bracket can date each round and show a per-match time on hover. Empty
     /// where the schedule isn't on the page (then no times are shown).
@@ -1154,9 +1265,18 @@ pub(crate) fn Bracket(
                 "b" => m.team_b.clone(),
                 _ => String::new(),
             });
+            // The PWHL opening order can change as the next round fills in.
+            // Each pair meets only once, even as the linked game changes.
+            let key = if pwhl {
+                let mut teams = [&m.team_a, &m.team_b];
+                teams.sort_unstable();
+                format!("pwhl:{}:{}", teams[0], teams[1])
+            } else {
+                format!("{r}:{i}")
+            };
             cells.push(BkCell {
-                bn: format!("bn:{tid}:{r}:{i}"),
-                bs: format!("bs:{tid}:{r}:{i}"),
+                bn: format!("bn:{tid}:{key}"),
+                bs: format!("bs:{tid}:{key}"),
                 max,
                 floor,
                 feeders: m.feeders,
@@ -1192,7 +1312,7 @@ pub(crate) fn Bracket(
     let _ = end;
     #[cfg(feature = "hydrate")]
     touch_bracket_on_view(sections, format!("bn:{tid}:"), format!("bs:{tid}:"), end);
-    // This bracket's keys are built inline (`bn:{tid}:{r}:{i}`), not via
+    // This bracket's keys are built inline (`bn:{tid}:…`), not via
     // `section_reveal`, so announce them by prefix for the event switch's OFF.
     register_page_section_prefix(format!("bn:{tid}:"));
     register_page_section_prefix(format!("bs:{tid}:"));
@@ -1283,7 +1403,7 @@ pub(crate) fn Bracket(
                     // that row isn't on the page, the href opens the match page.
                     let link_title = format!("Find {ta} vs {tb} in the schedule");
                     let muid = crate::types::match_uid(sport, mid);
-                    let team_cell = move |name: String| {
+                    let team_cell = move |name: String, both_visible: bool| {
                         if mid > 0 {
                             let muid = muid.clone();
                             view! {
@@ -1295,7 +1415,7 @@ pub(crate) fn Bracket(
                                 <a
                                     class="bk-team-link"
                                     href=crate::types::match_path(sport, mid)
-                                    title=link_title.clone()
+                                    title=if both_visible { link_title.clone() } else { "Find this match in the schedule".to_string() }
                                     on:click=move |e: leptos::ev::MouseEvent| {
                                         e.stop_propagation();
                                         #[cfg(feature = "hydrate")]
@@ -1429,7 +1549,7 @@ pub(crate) fn Bracket(
                                     let row_a = if show_a {
                                         view! {
                                             <div class=cls_a>
-                                                {team_cell(label_a.clone())}
+                                                {team_cell(label_a.clone(), show_b)}
                                                 {score_view(sa)}
                                             </div>
                                         }
@@ -1445,7 +1565,7 @@ pub(crate) fn Bracket(
                                     let row_b = if show_b {
                                         view! {
                                             <div class=cls_b>
-                                                {team_cell(label_b.clone())}
+                                                {team_cell(label_b.clone(), show_a)}
                                                 {score_view(sb)}
                                             </div>
                                         }
