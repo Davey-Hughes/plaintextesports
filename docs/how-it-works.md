@@ -44,6 +44,11 @@ Back to the [README](../README.md).
   is the fallback used for the first server render / non-JS clients. A row whose source
   gives only a date (a TFT day with no broadcast time, or a WRC, WEC or MotoGP event
   without its session times) shows no clock until a real start time arrives.
+- TFT broadcasts use exact CompeteTFT stage matches when available. For the
+  March 2027 Regional Finals EMEA, the six ordered overview stages fill in missing
+  labels when the six broadcasts fall on distinct UTC dates, Play-Ins matches the
+  first date and every other known stage ID agrees with that order. Otherwise
+  unmatched broadcasts keep the feed's event type as their label.
 - Time format is toggleable **24h / 12h** (default 24h), remembered in
   `localStorage`. Each league/event gets a stable color, and can be filtered.
 - **Scores are hidden by default** (spoiler guard). A top-right "show scores"

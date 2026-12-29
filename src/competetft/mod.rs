@@ -340,6 +340,54 @@ fn stage_names(t: &rsc::CompeteTournament) -> Vec<(&str, &str)> {
     names
 }
 
+fn emea_broadcast_labels<'a>(
+    t: &'a rsc::CompeteTournament,
+    feed: &[&'a rsc::CompeteEvent],
+    names: &[(&str, &str)],
+) -> Option<HashMap<&'a str, &'a str>> {
+    if t.id != "117507653345276775"
+        || feed.len() != 6
+        || t.stage_names.len() != 6
+        || feed
+            .iter()
+            .any(|e| e.event_type != "REGIONAL_FINALS" || e.stage_id.trim().is_empty())
+    {
+        return None;
+    }
+
+    let mut stage_ids = std::collections::HashSet::new();
+    if t.stage_names.iter().any(|(id, name)| {
+        id.trim().is_empty() || name.trim().is_empty() || !stage_ids.insert(id.as_str())
+    }) {
+        return None;
+    }
+
+    // The overview's Stage objects give the order; navigation tabs can omit stages.
+    let mut ordered = feed.to_vec();
+    ordered.sort_unstable_by_key(|e| e.date);
+    let (first_id, first_name) = &t.stage_names[0];
+    if first_name != "Play-Ins"
+        || first_id != &ordered[0].stage_id
+        || ordered
+            .windows(2)
+            .any(|days| utc_date(days[0].date) == utc_date(days[1].date))
+    {
+        return None;
+    }
+
+    ordered
+        .iter()
+        .zip(&t.stage_names)
+        .map(|(event, (id, label))| {
+            let known = names.iter().find(|(name_id, _)| *name_id == event.stage_id);
+            match known {
+                Some((_, name)) if id != &event.stage_id || name.trim().is_empty() => None,
+                _ => Some((event.stage_id.as_str(), label.as_str())),
+            }
+        })
+        .collect()
+}
+
 fn legacy_stage_id(tournament: &str, label: &str, stage_id: Option<&str>) -> i64 {
     if let Some(stage) = stage_id {
         legacy_session_id(tournament, &format!("{label}\u{1f}{stage}"))
@@ -396,6 +444,7 @@ pub fn derive_sessions(
     if !feed.is_empty() {
         // The overview's stage names, tabs first, then `Stage` objects.
         let names = stage_names(t);
+        let emea_labels = emea_broadcast_labels(t, &feed, &names);
         return feed
             .iter()
             .map(|e| {
@@ -408,6 +457,14 @@ pub fn derive_sessions(
                 // labels. Count repeats over all overview names, as before.
                 let repeated = joined.is_none_or(|n| label_repeats(&names, n));
                 let mut row = mk(label, e.date, Some(e.stage_id.as_str()), repeated);
+                // Legacy migration still needs the original event-type key.
+                if joined.is_none()
+                    && let Some(label) = emea_labels
+                        .as_ref()
+                        .and_then(|labels| labels.get(e.stage_id.as_str()))
+                {
+                    row.session_label = (*label).into();
+                }
                 row.nominal_start = first_stage_day.and_then(|start| {
                     t.stages
                         .iter()
@@ -1714,6 +1771,160 @@ mod tests {
             .collect();
         assert_eq!(labels, ["Day 1", "Day 2", "Finals"]);
         assert_eq!(ids(&derive_sessions(&named, &events, now)), ids(&s));
+    }
+
+    fn emea_regional_finals_fixture() -> (rsc::CompeteTournament, Vec<rsc::CompeteEvent>, Timestamp)
+    {
+        let id = "117507653345276775";
+        let mut t = tourn(
+            id,
+            "Regional Finals EMEA",
+            Some(rsc::DateRange {
+                start: (3, 12),
+                end: (3, 21),
+            }),
+            &["Play-Ins"],
+        );
+        t.status = "UPCOMING".into();
+        t.stage_names = [
+            ("play-ins", "Play-Ins"),
+            ("play-ins-2", "Day 2"),
+            ("play-ins-3", "Day 3"),
+            ("regional-1", "Day 1"),
+            ("regional-2", "Day 2"),
+            ("finals", "Finals"),
+        ]
+        .map(|(id, name)| (id.into(), name.into()))
+        .to_vec();
+        t.stages[0].stage_id = "play-ins".into();
+        let events = [12, 13, 14, 19, 20, 21]
+            .map(|day| rsc::CompeteEvent {
+                tournament_id: id.into(),
+                stage_id: if day == 12 {
+                    "play-ins".into()
+                } else {
+                    format!("broadcast-{day}")
+                },
+                date: format!("2027-03-{day}T20:00:00Z").parse().unwrap(),
+                event_type: "REGIONAL_FINALS".into(),
+            })
+            .to_vec();
+        (t, events, "2026-12-29T00:00:00Z".parse().unwrap())
+    }
+
+    #[test]
+    fn emea_regional_finals_labels_broadcasts_in_date_order_without_rekeying() {
+        let (t, events, now) = emea_regional_finals_fixture();
+        let labels = ["Play-Ins", "Day 2", "Day 3", "Day 1", "Day 2", "Finals"];
+        let baseline: Vec<_> = events
+            .iter()
+            .flat_map(|event| derive_sessions(&t, std::slice::from_ref(event), now))
+            .collect();
+        let check =
+            |events: &[rsc::CompeteEvent], expected: &[&str], baseline: &[ParsedSession]| {
+                let sessions = derive_sessions(&t, events, now);
+                assert_eq!(
+                    sessions
+                        .iter()
+                        .map(|s| s.session_label.as_str())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let actual = tournament_poll(&t, &sessions, now).unwrap();
+                let old = tournament_poll(&t, baseline, now).unwrap();
+                for ((row, before), (poll, old_poll)) in sessions
+                    .iter()
+                    .zip(baseline)
+                    .zip(actual.sessions.iter().zip(&old.sessions))
+                {
+                    assert_eq!(row.begin_at, before.begin_at);
+                    assert_eq!(row.id, before.id);
+                    assert_eq!(row.legacy_id, before.legacy_id);
+                    assert_eq!(row.nominal_start, before.nominal_start);
+                    assert_eq!(poll.legacy, old_poll.legacy);
+                    assert_eq!(poll.alternate_legacy, old_poll.alternate_legacy);
+                }
+                assert_eq!(actual.legacy_claims, old.legacy_claims);
+            };
+        check(&events, &labels, &baseline);
+
+        let reversed: Vec<_> = events.iter().rev().cloned().collect();
+        let baseline: Vec<_> = baseline.into_iter().rev().collect();
+        let expected: Vec<_> = labels.into_iter().rev().collect();
+        check(&reversed, &expected, &baseline);
+        let mut duplicated = reversed;
+        duplicated.push(events[1].clone());
+        check(&duplicated, &expected, &baseline);
+    }
+
+    #[test]
+    fn emea_regional_finals_keeps_exact_navigation_matches() {
+        let (mut t, mut events, now) = emea_regional_finals_fixture();
+        let mut tab = t.stages.pop().unwrap();
+        tab.stage_id.clone_from(&t.stage_names[3].0);
+        tab.title = "Day 1 tab".into();
+        events[3].stage_id.clone_from(&tab.stage_id);
+        t.stages.push(tab);
+        let labels: Vec<_> = derive_sessions(&t, &events, now)
+            .into_iter()
+            .map(|s| s.session_label)
+            .collect();
+        assert_eq!(
+            labels,
+            ["Play-Ins", "Day 2", "Day 3", "Day 1 tab", "Day 2", "Finals"]
+        );
+    }
+
+    #[test]
+    fn emea_regional_finals_leaves_unsafe_guesses_generic() {
+        type ChangeFixture = fn(&mut rsc::CompeteTournament, &mut Vec<rsc::CompeteEvent>);
+        let (t, events, now) = emea_regional_finals_fixture();
+        let cases: [(&str, ChangeFixture); 9] = [
+            ("missing day", |_, events| {
+                events.pop();
+            }),
+            ("repeated UTC day", |_, events| {
+                events[2].date = events[1].date + SignedDuration::from_hours(1);
+            }),
+            ("missing stage", |t, _| {
+                t.stage_names.pop();
+            }),
+            ("blank stage name", |t, _| t.stage_names[4].1 = " ".into()),
+            ("blank stage ID", |t, _| t.stage_names[4].0.clear()),
+            ("missing Play-Ins match", |_, events| {
+                events[0].stage_id = "unmatched".into();
+            }),
+            ("contradictory exact Stage ID", |t, events| {
+                events[1].stage_id.clone_from(&t.stage_names[4].0);
+            }),
+            ("contradictory tab-only ID", |t, events| {
+                let mut tab = t.stages[0].clone();
+                tab.stage_id.clone_from(&events[1].stage_id);
+                tab.title = "Day 2".into();
+                t.stages.push(tab);
+            }),
+            ("different broadcast type", |_, events| {
+                events[1].event_type = "PRO_CIRCUIT".into();
+            }),
+        ];
+        for (case, change) in cases {
+            let (mut t, mut events) = (t.clone(), events.clone());
+            change(&mut t, &mut events);
+            let sessions = derive_sessions(&t, &events, now);
+            assert_eq!(sessions.len(), events.len(), "{case}");
+            assert_eq!(sessions[3].session_label, "REGIONAL FINALS", "{case}");
+        }
+
+        let mut other = t;
+        other.id = "unrelated".into();
+        let mut events = events;
+        for event in &mut events {
+            event.tournament_id.clone_from(&other.id);
+        }
+        assert_eq!(
+            derive_sessions(&other, &events, now)[3].session_label,
+            "REGIONAL FINALS"
+        );
     }
 
     /// A tournament whose stages carry the given sheet keys.
