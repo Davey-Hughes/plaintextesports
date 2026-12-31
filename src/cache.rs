@@ -3,8 +3,12 @@
 //! A single background task polls PandaScore on an interval and stores a
 //! normalized, tier-1-filtered snapshot behind an `RwLock`. Page requests read
 //! the snapshot and format it into [`ScheduleView`] for the requested timezone —
-//! they never touch the network. When no API token is configured we populate a
-//! demo fixture (relative to "now") so the UI is always usable.
+//! they never touch the network. Without an API token or a saved schedule to serve,
+//! demo fixtures (relative to "now") keep the UI usable.
+
+mod search;
+
+pub use search::search_view;
 
 use crate::config::{Config, config};
 use crate::feed::{FetchResult, NormalizedMatch, NormalizedTeam, utc_date};
@@ -43,6 +47,13 @@ static SNAPSHOT: Lazy<RwLock<Snapshot>> = Lazy::new(|| {
         using_fixture: false,
     })
 });
+
+pub(crate) fn using_fixture() -> bool {
+    SNAPSHOT
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .using_fixture
+}
 
 /// The live fast lane's latest update per game (see [`crate::live`]): written by
 /// [`spawn_live_poller`], re-applied by `apply_poll` after each reload so the
@@ -1460,11 +1471,14 @@ fn cache_box_score(key: &str, val: CachedBoxScore, sport: Sport, write_through: 
     served_box_score(current, sport)
 }
 
-/// Whether [`box_score`] has an upstream to fetch from. The PWHL shares
-/// `Sport::Nhl` but its ids are ESPN event ids, which the NHL API doesn't know,
-/// and ESPN publishes no PWHL box scores.
+/// Whether [`box_score`] has an upstream to fetch from. Demo games use negative
+/// IDs. The PWHL shares `Sport::Nhl` but its IDs are ESPN event IDs, which the
+/// NHL API doesn't know, and ESPN publishes no PWHL box scores.
 #[must_use]
-pub fn has_box_score(sport: crate::types::Sport, league: &str) -> bool {
+pub fn has_box_score(sport: crate::types::Sport, id: i64, league: &str) -> bool {
+    if id <= 0 {
+        return false;
+    }
     match sport {
         Sport::Mlb | Sport::Nba | Sport::Nfl => true,
         Sport::Nhl => league != crate::espn::PWHL.name,
@@ -1489,7 +1503,7 @@ fn regulation_segments(sport: crate::types::Sport) -> usize {
 /// sport's upstream API (refetched while the game is live, once it is final),
 /// normalized to `BoxScore`, and a final one persisted to
 /// `result_cache` (namespace `"box_score"`, key `"{slug}:{id}"`). Anything
-/// [`has_box_score`] refuses (the PWHL) gets an empty `BoxScore` without a fetch.
+/// [`has_box_score`] refuses gets an empty `BoxScore` without a fetch.
 /// Every copy it returns says through `pending` whether the page should keep
 /// refreshing it (see [`served_box_score`]).
 pub async fn box_score(
@@ -1498,7 +1512,7 @@ pub async fn box_score(
     league: &str,
     live: bool,
 ) -> crate::types::BoxScore {
-    if !has_box_score(sport, league) {
+    if !has_box_score(sport, id, league) {
         return crate::types::BoxScore::default();
     }
     let key = format!("{}:{}", sport.slug(), id);
@@ -2298,9 +2312,9 @@ pub fn spawn_poller() {
     load_persisted_standings(cfg.tft_retention_days, Timestamp::now());
 
     let Some(token) = cfg.token.clone() else {
-        leptos::logging::log!("PANDASCORE_TOKEN not set — serving demo fixture data");
         let mut snap = SNAPSHOT.write().unwrap_or_else(PoisonError::into_inner);
         if snap.matches.is_empty() {
+            leptos::logging::log!("PANDASCORE_TOKEN not set — serving demo fixture data");
             let now = Timestamp::now();
             let demo = demo_matches(now);
             seed_demo_events(&demo, now);
@@ -2308,6 +2322,8 @@ pub fn spawn_poller() {
             snap.fetched_at = now;
             snap.stale = false;
             snap.using_fixture = true;
+        } else {
+            leptos::logging::log!("PANDASCORE_TOKEN not set — serving the saved schedule");
         }
         return;
     };
@@ -4017,7 +4033,7 @@ fn source_label(url: &str) -> Option<&'static str> {
 /// The best external "view this game" link for a match: a precise per-game page
 /// (ESPN gamecast, MLB Gameday, NHL Gamecenter) built from the match id when we
 /// have one, else the event/series page from [`resolved_event_url`]. `None` when
-/// no labelled link fits. `id == 0` (demo/fixtures) never builds a per-game URL.
+/// no labelled link fits. Non-positive IDs never build a per-game URL.
 pub(crate) fn match_source_link(
     sport: Sport,
     id: i64,
@@ -6904,7 +6920,59 @@ fn demo_matches(now: Timestamp) -> Vec<NormalizedMatch> {
     let hours = SignedDuration::from_hours;
     let mins = SignedDuration::from_mins;
     let days = |n: i64| SignedDuration::from_hours(n * 24);
+    let team = |label: &str, name: &str, abbrev: &str, score| NormalizedTeam {
+        label: label.to_string(),
+        name: name.to_string(),
+        abbrev: abbrev.to_string(),
+        score,
+    };
     let mut out = vec![
+        // Local-only IDs: there are no upstream box scores or game pages.
+        NormalizedMatch::team_sport(
+            -1,
+            Sport::Nhl,
+            "NHL",
+            now + hours(3),
+            Upcoming,
+            team("Canucks", "Vancouver Canucks", "VAN", None),
+            team("Kraken", "Seattle Kraken", "SEA", None),
+        ),
+        NormalizedMatch::team_sport(
+            -2,
+            Sport::Nfl,
+            "NFL",
+            now + hours(27),
+            Upcoming,
+            team("49ers", "San Francisco 49ers", "SF", None),
+            team("Seahawks", "Seattle Seahawks", "SEA", None),
+        ),
+        NormalizedMatch::team_sport(
+            -3,
+            Sport::Mlb,
+            "MLB",
+            now + hours(8),
+            Upcoming,
+            team("Angels", "Los Angeles Angels", "LAA", None),
+            team("Mariners", "Seattle Mariners", "SEA", None),
+        ),
+        NormalizedMatch::team_sport(
+            -4,
+            Sport::Soccer,
+            "NWSL",
+            now + hours(32),
+            Upcoming,
+            team("Spirit", "Washington Spirit", "WSH", None),
+            team("Reign", "Seattle Reign FC", "SEA", None),
+        ),
+        NormalizedMatch::team_sport(
+            -5,
+            Sport::Nhl,
+            "NHL",
+            now - hours(6),
+            Finished,
+            team("Oilers", "Edmonton Oilers", "EDM", Some(2)),
+            team("Kraken", "Seattle Kraken", "SEA", Some(3)),
+        ),
         // CS2 — IEM: a playoff day — three finished results, a live sport, and an
         // upcoming one (shows an event whose matches are mostly final). The
         // finals stay within ~2h of now so they fall in the homepage's window.
@@ -7332,6 +7400,31 @@ pub fn synthetic_snapshot(n: usize, now: Timestamp) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_sports_are_on_the_traditional_homepage() {
+        let now = "2026-06-24T18:00:00Z".parse().unwrap();
+        let snap = snapshot_from(demo_matches(now), now);
+        let (rows, _) = homepage_rows(&snap, config(), now, "trad", &TimeZone::UTC, true);
+        for (sport, home) in [
+            (Sport::Nhl, "Seattle Kraken"),
+            (Sport::Nfl, "Seattle Seahawks"),
+            (Sport::Mlb, "Seattle Mariners"),
+            (Sport::Soccer, "Seattle Reign FC"),
+        ] {
+            assert!(
+                rows.iter().any(|row| {
+                    row.sport == sport
+                        && row.status == MatchStatus::Upcoming
+                        && row.team_b.name == home
+                }),
+                "missing upcoming demo game for {home}"
+            );
+        }
+        for row in rows {
+            assert!(!has_box_score(row.sport, row.id, &row.league));
+        }
+    }
 
     #[test]
     fn cache_db_is_skipped_for_demo_and_for_an_empty_path() {
@@ -7841,9 +7934,9 @@ mod tests {
 
     #[test]
     fn has_box_score_skips_the_pwhl() {
-        assert!(has_box_score(Sport::Nhl, "NHL"));
-        assert!(!has_box_score(Sport::Nhl, crate::espn::PWHL.name));
-        assert!(has_box_score(Sport::Mlb, "MLB"));
+        assert!(has_box_score(Sport::Nhl, 1, "NHL"));
+        assert!(!has_box_score(Sport::Nhl, 1, crate::espn::PWHL.name));
+        assert!(has_box_score(Sport::Mlb, 1, "MLB"));
     }
 
     fn cached(done: bool, errored: bool, age_secs: i64, now: Timestamp) -> CachedBoxScore {
@@ -8129,9 +8222,9 @@ mod tests {
 
     #[test]
     fn has_box_score_covers_the_two_soccer_competitions() {
-        assert!(has_box_score(Sport::Soccer, "Premier League"));
-        assert!(has_box_score(Sport::Soccer, "World Cup"));
-        assert!(!has_box_score(Sport::Soccer, "MLS"));
+        assert!(has_box_score(Sport::Soccer, 1, "Premier League"));
+        assert!(has_box_score(Sport::Soccer, 1, "World Cup"));
+        assert!(!has_box_score(Sport::Soccer, 1, "MLS"));
     }
 
     #[test]

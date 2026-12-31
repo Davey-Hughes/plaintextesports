@@ -62,8 +62,9 @@ cargo leptos serve
 ```
 
 Then open <http://127.0.0.1:4000>. On first use, rustup reads `rust-toolchain.toml` and
-installs the pinned nightly toolchain and its WebAssembly target. Without a PandaScore
-token the site shows built-in demo data. [Setup and deployment](docs/setup.md) covers
+installs the pinned nightly toolchain and its WebAssembly target. When neither a
+PandaScore token nor a saved schedule is available, the site shows built-in demo
+data. [Setup and deployment](docs/setup.md) covers
 the token, the other settings and the Docker image, and
 [Development](docs/development.md) covers the edit-and-reload loop and the tests.
 

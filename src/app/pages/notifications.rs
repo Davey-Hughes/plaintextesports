@@ -2,6 +2,7 @@
 //! export/import backup codec, the per-entry timer pickers, and the hydrate-only
 //! arming / reconciliation glue (incl. the Web Push JS interop).
 use crate::app::prelude::*;
+pub(crate) use crate::types::parse_match_uid as parse_uid;
 use leptos::prelude::*;
 use leptos_router::components::A;
 use std::collections::{BTreeMap, HashSet};
@@ -94,14 +95,6 @@ pub(crate) fn effective_lead_slice<'a>(
     global: &'a [i64],
 ) -> &'a [i64] {
     overrides.get(key).map_or(global, Vec::as_slice)
-}
-
-/// Split a match uid (`"{slug}-{id}"`, see [`crate::types::match_uid`]) back into
-/// its sport + id. Slugs carry no hyphen and the id is the trailing number.
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
-pub(crate) fn parse_uid(uid: &str) -> Option<(Sport, i64)> {
-    let (slug, id) = uid.rsplit_once('-')?;
-    Some((Sport::from_filter(slug)?, id.parse().ok()?))
 }
 
 /// The TFT uids held in the starred set, the excluded set and the override

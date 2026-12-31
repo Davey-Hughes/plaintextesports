@@ -266,6 +266,117 @@ a {
   }
 }
 
+.search-toggle {
+  display: grid;
+  place-items: center;
+  min-height: calc(18px + 0.3rem + 2px);
+}
+
+.search-toggle[aria-expanded="true"] {
+  color: var(--fg);
+  border-color: var(--muted);
+}
+
+.search-panel {
+  position: absolute;
+  inset: 100% 0 auto auto;
+  width: min(100%, 28rem);
+  padding: 0.45rem;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 25%);
+
+  input {
+    width: 100%;
+    padding: 0.35rem 2rem 0.35rem 0.5rem;
+    border: 1px solid var(--muted);
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    // Keep the browser from zooming the header when the field takes focus on iOS.
+    @media (max-width: 600px) {
+      font-size: 16px;
+    }
+  }
+}
+
+.search-field {
+  position: relative;
+
+  // Keep the spinner clear of the native cancel button. Fast requests finish
+  // before the reveal starts, without moving the input or the results.
+  &[aria-busy="true"]::after {
+    content: "";
+    position: absolute;
+    right: 0.6rem;
+    top: 50%;
+    translate: 0 -50%;
+    width: 0.85rem;
+    height: 0.85rem;
+    border: 2px solid var(--muted);
+    border-right-color: transparent;
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+    animation: loading-reveal 80ms ease 200ms forwards;
+
+    @media (prefers-reduced-motion: no-preference) {
+      animation: loading-reveal 80ms ease 200ms forwards, search-spin 800ms linear 200ms infinite;
+    }
+  }
+}
+
+@keyframes search-spin {
+  to { transform: rotate(1turn); }
+}
+
+.search-results {
+  max-height: min(25rem, calc(100dvh - 8rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+
+  h2 {
+    font-size: inherit;
+    margin: 0.45rem 0.35rem 0.1rem;
+  }
+
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  a {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    column-gap: 0.65rem;
+    padding: 0.15rem 0.35rem;
+  }
+
+  a:focus-visible {
+    outline-offset: -2px;
+  }
+
+  hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 0.4rem 0;
+  }
+}
+
+.search-status {
+  margin: 0 0.35rem;
+  line-height: 2;
+}
+
+.search-detail,
+.search-status {
+  color: color-mix(in srgb, var(--muted) 82%, var(--fg));
+}
+
 // The "scores" / "icons" state toggles signal their state by filling in the label
 // — the name brightens to --fg when on — instead of a filled box, so they stay a
 // light-touch button. Driven by the root data-attributes (set pre-paint in the
@@ -3593,6 +3704,17 @@ a.bk-team-link {
   // break onto row two.
   .toggle-prefs {
     order: 0;
+  }
+
+  // Keep the schedule controls together on the narrowest screens.
+  @media (max-width: 360px) {
+    .toggles {
+      column-gap: 0.25rem;
+    }
+
+    .toggles > .toggle, .sport-slot .toggle {
+      padding-inline: 0.3rem;
+    }
   }
 
   // Left-align the refresh/"updated" label on the second row; the schedule

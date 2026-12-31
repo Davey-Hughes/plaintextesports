@@ -62,6 +62,12 @@ pub(crate) fn AboutPage() -> impl IntoView {
 
             <h2>"Finding matches"</h2>
             <p>
+                "Use the magnifying glass (" <span class="kbd">"Search"</span>
+                ") in the header to find games, teams, and events in the schedule. "
+                "Results from your current mode appear first, and scores stay hidden. "
+                "Click outside to keep your search for later, or press Escape to close and clear it."
+            </p>
+            <p>
                 "You start with every match in the current mode. Click the sport tabs and "
                 "event chips to narrow it; the address bar updates so a filtered view is "
                 "shareable. Use " <span class="kbd">"‹ earlier"</span>

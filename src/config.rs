@@ -231,7 +231,7 @@ pub struct TwitchDiscovery {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// PandaScore API token. `None` => serve demo fixture data.
+    /// PandaScore API token. `None` => use the saved schedule or demo fixtures.
     pub token: Option<String>,
     /// Orange Cat Blacktop API key for WRC + WEC + MotoGP (free tier: 250 req/day).
     /// `None` => those series are skipped. Polled per-series on a proximity-driven
@@ -326,14 +326,14 @@ pub struct Config {
     /// Skip past-refresh/backfill when the API's remaining hourly budget is
     /// below this, so current/future polling always has headroom.
     pub rate_limit_floor: u64,
-    /// Path to the SQLite cache file. Empty string disables persistence.
+    /// Path to the SQLite cache file. Empty in forced demo or when persistence is disabled.
     pub db_path: String,
     /// Force demo/fixture data, ignoring the token and any cached DB data.
     pub demo: bool,
     /// Resolve exact event pages via Liquipedia (default on).
     pub resolve_links: bool,
     /// VAPID keys for Web Push (base64url public/private + a contact subject).
-    /// Push is enabled only when all three are set.
+    /// Push requires all three and is disabled when serving demo fixtures.
     pub vapid_public: String,
     pub vapid_private: String,
     pub vapid_subject: String,
@@ -350,10 +350,16 @@ pub struct Config {
 }
 
 impl Config {
-    /// True when Web Push is fully configured.
+    /// True when Web Push has credentials and the schedule is not a fixture.
     #[must_use]
     pub fn push_enabled(&self) -> bool {
-        !self.vapid_public.is_empty()
+        self.push_enabled_for(crate::cache::using_fixture())
+    }
+
+    fn push_enabled_for(&self, using_fixture: bool) -> bool {
+        !self.demo
+            && !using_fixture
+            && !self.vapid_public.is_empty()
             && !self.vapid_private.is_empty()
             && !self.vapid_subject.is_empty()
     }
@@ -661,14 +667,18 @@ impl Config {
         let competetft_autodiscover = flag("COMPETETFT_AUTODISCOVER", true);
         let rate_limit_floor = secs("RATE_LIMIT_FLOOR", 200, 0);
 
-        let db_path = get("DB_PATH").unwrap_or_else(|| "data/cache.db".to_string());
-
         let demo = get("DEMO").is_some_and(|v| {
             matches!(
                 v.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes" | "on"
             )
         });
+        let db_path = if demo {
+            // Demo requests must not open or modify the configured SQLite store.
+            String::new()
+        } else {
+            get("DB_PATH").unwrap_or_else(|| "data/cache.db".to_string())
+        };
 
         let resolve_links = get("ENABLE_LIQUIPEDIA").is_none_or(|v| {
             !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no")
@@ -751,6 +761,34 @@ mod tests {
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect();
         Config::from_vars(move |k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn forced_demo_disables_push_storage_and_delivery() {
+        for (demo, enabled, db_path) in [("1", false, ""), ("0", true, "unused-cache.db")] {
+            let c = cfg(&[
+                ("DEMO", demo),
+                ("PANDASCORE_TOKEN", "unused-token"),
+                ("DB_PATH", "unused-cache.db"),
+                ("VAPID_PUBLIC_KEY", "test-public"),
+                ("VAPID_PRIVATE_KEY", "test-private"),
+                ("VAPID_SUBJECT", "mailto:push@example.com"),
+            ]);
+            assert_eq!(c.push_enabled(), enabled, "DEMO={demo}");
+            assert_eq!(c.db_path, db_path, "DEMO={demo}");
+        }
+    }
+
+    #[test]
+    fn without_token_only_a_saved_schedule_allows_push() {
+        let c = cfg(&[
+            ("VAPID_PUBLIC_KEY", "test-public"),
+            ("VAPID_PRIVATE_KEY", "test-private"),
+            ("VAPID_SUBJECT", "mailto:push@example.com"),
+        ]);
+        assert!(c.token.is_none());
+        assert!(c.push_enabled_for(false), "saved schedule");
+        assert!(!c.push_enabled_for(true), "fallback fixtures");
     }
 
     #[test]
@@ -1163,6 +1201,9 @@ mod tests {
         assert_eq!(c.live_poll.as_secs(), 6);
         assert_eq!(c.tz.iana_name(), Some("Europe/London"));
         assert_eq!(c.token.as_deref(), Some("tok"));
-        assert!(c.push_enabled());
+        assert_eq!(c.vapid_public, "pub");
+        assert_eq!(c.vapid_private, "priv");
+        assert_eq!(c.vapid_subject, "mailto:x@example.com");
+        assert!(!c.push_enabled());
     }
 }

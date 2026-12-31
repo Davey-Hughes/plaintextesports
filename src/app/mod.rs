@@ -748,6 +748,7 @@ mod tests {
         // Motorsport (F1/WRC/WEC) still splits on the trailing id.
         let uid = crate::types::match_uid(Sport::Motorsport, 7);
         assert_eq!(parse_uid(&uid), Some((Sport::Motorsport, 7)));
+        assert_eq!(parse_uid("nhl--1"), Some((Sport::Nhl, -1)));
         assert_eq!(parse_uid("not-a-real-uid"), None);
     }
 

@@ -211,6 +211,15 @@ impl Sport {
     }
 }
 
+/// American team sports list `team_a` (away) at `team_b` (home). Soccer
+/// includes neutral venues, so it shares the esports separator.
+pub(crate) const fn versus_sep(sport: Sport) -> &'static str {
+    match sport {
+        Sport::Mlb | Sport::Nhl | Sport::Nba | Sport::Nfl => "at",
+        _ => "vs",
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MatchStatus {
     /// Default — also the `from_db` fallback for an unknown value.
@@ -1698,6 +1707,39 @@ pub struct ScoreEvent {
     pub team: String,
     pub kind: String,
     pub description: String,
+}
+
+/// A spoiler-free search link. Match links have an ID; other links use the
+/// canonical team or event name in the section's route.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub sport: Sport,
+    pub id: Option<i64>,
+    pub name: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchGroup {
+    pub upcoming: Vec<SearchHit>,
+    pub teams: Vec<SearchHit>,
+    pub events: Vec<SearchHit>,
+    pub recent: Vec<SearchHit>,
+}
+
+impl SearchGroup {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.upcoming.is_empty()
+            && self.teams.is_empty()
+            && self.events.is_empty()
+            && self.recent.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub sports: SearchGroup,
+    pub esports: SearchGroup,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

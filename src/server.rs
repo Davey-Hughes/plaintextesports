@@ -1,22 +1,22 @@
 //! Leptos server functions. The bodies read the in-memory cache on the server;
 //! on the client the `#[server]` macro replaces them with a network call.
 
-// Every `async fn` in this file is a `#[server]` fn — 30 of 30 — and `#[server]`
+// Every `async fn` in this file is a `#[server]` fn, and `#[server]`
 // requires `async` whether or not the body awaits: on the client the macro
-// replaces the body with an HTTP call, which does. The twelve that read the
+// replaces the body with an HTTP call, which does. The ones that read the
 // in-memory cache synchronously on the server therefore look unused-async to
 // clippy and cannot drop the keyword. Scoped to this module so a genuinely
 // pointless `async fn` elsewhere still gets flagged.
 //
 // `unused_async_trait_impl` is the same thing seen from the `hydrate` build:
-// there it fires on all 30, pointing at the `ServerFn` impl the macro expands
+// there it fires on all of them, pointing at the `ServerFn` impl the macro expands
 // to rather than at anything written here.
 #![allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 
 use crate::types::{
     EventInfo, F1Result, F1Standings, MatchDetail, MatchResults, MotorResult, MotorStandings,
-    PlayerProfile, ReminderReq, ReplaceNotificationsReq, ScheduleView, SiteInfo, StreamView,
-    SubscribeReq, TftDayPanel, TftLobbyRound, TftPlacement, TftStreamerSection,
+    PlayerProfile, ReminderReq, ReplaceNotificationsReq, ScheduleView, SearchResults, SiteInfo,
+    StreamView, SubscribeReq, TftDayPanel, TftLobbyRound, TftPlacement, TftStreamerSection,
 };
 #[cfg(feature = "ssr")]
 use crate::{cache, store, types::Sport};
@@ -38,6 +38,24 @@ pub async fn get_schedule(
     {
         let _ = (sport, tz, hour24);
         Ok(ScheduleView::default())
+    }
+}
+
+/// Spoiler-free matches, teams, and events from the cached schedule, in both modes.
+#[server(GetSearch, "/api")]
+pub async fn get_search(
+    query: String,
+    tz: String,
+    hour24: bool,
+) -> Result<SearchResults, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        Ok(cache::search_view(&query, &tz, hour24))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (query, tz, hour24);
+        Ok(SearchResults::default())
     }
 }
 
@@ -149,7 +167,7 @@ pub async fn get_match_detail(
         );
         Ok(MatchDetail {
             found: true,
-            has_box_score: crate::cache::has_box_score(sport, &match_view.league),
+            has_box_score: crate::cache::has_box_score(sport, id, &match_view.league),
             match_view: Some(match_view),
             streams,
             event,
@@ -227,7 +245,7 @@ pub async fn get_match_results(
         let box_score = if sport.traditional()
             && !sport.single_entity()
             && (finished || live)
-            && crate::cache::has_box_score(sport, &match_view.league)
+            && crate::cache::has_box_score(sport, id, &match_view.league)
         {
             Some(crate::cache::box_score(sport, id, &match_view.league, live).await)
         } else {

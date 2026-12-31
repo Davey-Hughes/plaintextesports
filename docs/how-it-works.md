@@ -59,8 +59,11 @@ Back to the [README](../README.md).
   SQLite, with validation + fallback so it never regresses to a worse link),
   else the official site or a Liquipedia search. Match rows link to the official
   stream.
-- With no API token configured, the app serves built-in demo data so the UI is
-  fully usable for development.
+- When neither a PandaScore token nor a saved schedule is available, the app
+  serves built-in demo data. `DEMO=1` forces fixtures, bypasses SQLite and
+  disables Web Push. Web Push is also disabled when the app falls back to
+  fixtures. Fictional esports and Seattle sports matchups are dated relative
+  to startup, so both schedules and cross-mode search work without live data.
 
 ## Tuning what counts as "tier 1"
 

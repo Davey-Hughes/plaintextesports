@@ -778,18 +778,6 @@ fn autorefresh<T>(
     });
 }
 
-/// The separator between the two teams of a match. Traditional sports list the
-/// away team "at" the home team (`team_a` is away, `team_b` home — see `mlb.rs`);
-/// esports use "vs".
-pub(crate) const fn versus_sep(sport: Sport) -> &'static str {
-    match sport {
-        // The American team sports read "away at home"; soccer (its World Cup
-        // games are at neutral venues, with no home side) and esports read "vs".
-        Sport::Mlb | Sport::Nhl | Sport::Nba | Sport::Nfl => "at",
-        _ => "vs",
-    }
-}
-
 /// Number of palette colors leagues are hashed into (see `.lc-*` in the SCSS).
 pub(crate) const LEAGUE_COLORS: u32 = 10;
 

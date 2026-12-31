@@ -6,7 +6,7 @@ docs/development.md and docs/conventions.md before a first change.
 ## Build, test and the gate
 
 - `cargo leptos serve` runs the site at http://127.0.0.1:4000, with demo data
-  when no PandaScore token is set. In a watch loop use
+  when neither a PandaScore token nor a saved schedule is available. In a watch loop use
   `LEPTOS_HASH_FILES=false cargo leptos watch`; docs/development.md says why.
 - cargo-leptos is pinned in `.forgejo/workflows/ci.yml`, the `Dockerfile` and
   the README's quickstart: bump all three together.

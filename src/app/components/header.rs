@@ -16,8 +16,7 @@ pub(crate) fn SiteHeader() -> impl IntoView {
         <header class="site-header" style="display: contents">
         <div class="toggles">
             <BrandSlot />
-            // Display preferences (icons / 24h / theme), grouped so they can sit at
-            // the right of the bar on desktop and share the brand's row on mobile.
+            // Display preferences share the brand's row on mobile.
             <div class="toggle-prefs">
                 <IconsToggle />
                 <HourToggle />
@@ -32,6 +31,7 @@ pub(crate) fn SiteHeader() -> impl IntoView {
             // The notifications link sits with the schedule controls, just right of
             // the calendar.
             <ClockLink />
+            <Search />
             <ScoresToggle />
         </div>
         </header>

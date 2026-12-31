@@ -115,15 +115,15 @@ async fn send_one(
     }
 }
 
-/// Start the background reminder sender. No-op unless Web Push is configured and
-/// a DB is available (reminders are stored there).
+/// Start the background reminder sender once the poller has selected the startup
+/// schedule. Requires Web Push credentials, a DB and non-fixture data.
 // A flat procedure: long because it has many steps, not because it nests.
 // A reviewer is the right check on that, not a line count.
 #[allow(clippy::too_many_lines)]
 pub fn spawn_sender() {
     let cfg = Config::from_env();
     if !cfg.push_enabled() {
-        leptos::logging::log!("Web Push disabled (set VAPID_PUBLIC_KEY/PRIVATE_KEY/SUBJECT)");
+        leptos::logging::log!("Web Push disabled (serving fixtures or missing VAPID settings)");
         return;
     }
     if cfg.db_path.is_empty() {

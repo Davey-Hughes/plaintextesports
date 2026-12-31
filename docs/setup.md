@@ -22,9 +22,9 @@ container `-e` flags.
 
 | `config.toml` key | env override | Default | Purpose |
 |---|---|---|---|
-| `pandascore_token` | `PANDASCORE_TOKEN` | _(none)_ | API token; unset = demo data |
+| `pandascore_token` | `PANDASCORE_TOKEN` | _(none)_ | API token; unset serves the saved schedule or, if none, demo fixtures |
 | `ocblacktop_token` | `OCBLACKTOP_TOKEN` | _(none)_ | [ocblacktop.com](https://ocblacktop.com/api) key for WRC + WEC + MotoGP; unset = those series skipped |
-| `demo` | `DEMO` | `false` | `true` forces fixture data even with a token/DB |
+| `demo` | `DEMO` | `false` | `true` forces fixtures, bypasses the token and SQLite, and disables Web Push |
 | `display_tz` | `DISPLAY_TZ` | `America/Los_Angeles` | Fallback tz (viewers' own is auto-detected) |
 | `idle_poll_secs` | `POLL_INTERVAL_SECS` | `1200` | Idle poll interval (min 60) |
 | `active_poll_secs` | `POLL_ACTIVE_SECS` | `60` | Poll interval while live/imminent (min 30) |
@@ -34,7 +34,7 @@ container `-e` flags.
 | `competetft_enabled` | `COMPETETFT_ENABLED` | `false` | The TFT source: Riot's competetft.com + official sheet (schedule, standings, prizes, player streams, broadcasts, lobbies) |
 | `competetft_autodiscover` | `COMPETETFT_AUTODISCOVER` | `true` | Auto-discover TFT tournaments from competetft's schedule feed |
 | `competetft_pins` / `competetft_exclude` | _(TOML only)_ | _(none)_ | Tournament ids to always include / never include |
-| `[vapid] public/private/subject` | `VAPID_*` | _(none)_ | Web Push reminder keys; all three enable reminders |
+| `[vapid] public/private/subject` | `VAPID_*` | _(none)_ | Web Push reminder keys; all three are required outside demo fixtures |
 
 ## Reminders (Web Push)
 
@@ -71,7 +71,8 @@ How it works: the browser subscribes via `pushManager`; the subscription +
 chosen matches are stored in SQLite (`DB_PATH` required); a background sender
 delivers each reminder at its time (encrypted with `web-push-native`, pure Rust,
 no OpenSSL) and prunes dead subscriptions. The ★ buttons only appear when push
-is configured.
+is configured and the app is serving a real schedule. Push stays available with
+a saved schedule even if the API token is unset.
 
 Requirements: **HTTPS in production** (Web Push needs a secure context), a
 writable `DB_PATH`, and on **iOS** the site must be installed to the home screen
@@ -88,5 +89,5 @@ Serves on `:8080`.
 
 Mount a single host directory at `/data` containing your `config.toml`,
 and (optionally) an `icons/` subdirectory. The `data/` subdirectory (for
-the SQLite cache) is created automatically. Without a token the app
-serves demo fixture data.
+the SQLite cache) is created automatically unless persistence is disabled.
+Without a token the app serves the saved schedule or, if none, demo fixtures.

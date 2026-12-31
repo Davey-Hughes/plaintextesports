@@ -2,7 +2,7 @@
 # Any matching env var (e.g. DEMO=1) overrides the value here.
 
 # PandaScore API token (free tier: https://pandascore.co, no card). Omit to
-# serve demo data.
+# serve the saved schedule, falling back to demo data if none is available.
 pandascore_token = ""
 
 # Orange Cat Blacktop API key (https://ocblacktop.com/api) — adds WRC + WEC +
@@ -132,7 +132,8 @@ youtube_api_key = ""
 # ocblacktop_standings_poll_secs = 259200 # standings floor (min 3600)
 # ocblacktop_daily_cap = 240              # hard per-UTC-day request ceiling (tier is 250)
 
-# Force demo/fixture data, ignoring the token + cache DB (dev/UI work).
+# Force demo/fixture data (dev/UI work); bypasses the token and SQLite and
+# disables Web Push reminders.
 # demo = true
 
 # Timezone for the first server render / non-JS clients (viewers' own tz is
@@ -205,7 +206,7 @@ resolve_links = true
 
 # Web Push reminders. Generate keys once with:
 #   cargo run --example gen_vapid --features ssr
-# All three required to enable reminders.
+# All three required to enable reminders. Reminders are disabled with demo fixtures.
 [vapid]
 public = ""
 private = ""

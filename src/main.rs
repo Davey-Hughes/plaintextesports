@@ -235,8 +235,7 @@ async fn main() {
             .build(),
     );
 
-    // Start polling PandaScore (or load demo data if no token is set), and the
-    // Web Push reminder sender (no-op unless VAPID keys are configured).
+    // Select the startup schedule before the Web Push sender checks for fixtures.
     plaintextesports::cache::spawn_poller();
     plaintextesports::push::spawn_sender();
 
